@@ -1,0 +1,6 @@
+#!/bin/sh
+# Installed with: git config core.hooksPath .githooks
+py=.venv/Scripts/python.exe
+[ -x "$py" ] || py=.venv/bin/python
+[ -x "$py" ] || py=python3
+exec "$py" .githooks/pre_commit.py

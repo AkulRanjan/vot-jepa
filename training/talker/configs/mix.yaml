@@ -1,0 +1,10 @@
+# training/talker/configs/mix.yaml
+languages:        # share of audio-hours
+  en: 0.58
+  es: 0.24
+  fr: 0.10
+  hi: 0.08        # only from the Hindi stage onward; until then redistribute
+sampling_temperature: 0.7
+max_synthetic_share: 0.25
+user_data_share: 0.20   # in fine-tuning mixes, once the flywheel starts; tune 0.10–0.30
+replay_public_share_min: 0.50

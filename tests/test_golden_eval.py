@@ -1,0 +1,78 @@
+import yaml
+
+from evals.golden_eval import ROOT, gate_failures, score_language
+
+GATES = yaml.safe_load((ROOT / "evals/gates.yaml").read_text("utf-8"))
+CONFIRM = frozenset({"send_message"})
+ARGS = {"recipient": "Maria", "body": "running late", "channel": "sms"}
+
+
+def clip(action="confirm", tool="send_message", arguments=ARGS, transcript="text maria i'm running late"):
+    return {"id": "c", "language": "en-US", "transcript": transcript, "action": action, "tool": tool,
+            "arguments": arguments if tool else {}}
+
+
+def result(transcript="text maria i'm running late", calls=(), spoken="", decided_tool="send_message", conf=0.9,
+           latency=None):
+    return {"transcript": transcript, "spoken": spoken, "tool_calls": list(calls),
+            "latency_ms": [latency or {"end_to_end": 800.0}],
+            "events": [{"event": "turn.decided", "payload": {"tool": decided_tool, "tool_confidence": conf}}]}
+
+
+def call(status="needs_confirmation", **args):
+    return {"turn": 1, "tool": "send_message", "arguments": {**ARGS, **args}, "status": status}
+
+
+def test_scores_per_language_slice():
+    pairs = [
+        (clip(), result(calls=[call()], spoken="Send 'running late' to Maria?")),
+        (clip(), result(transcript="text mario i'm running late", calls=[call(recipient="Mario")])),
+        (clip(action="ignore", tool=None, transcript="and now the weather"),
+         result(transcript="and now the weather", decided_tool=None, conf=0.8)),
+    ]
+    m = score_language("en", pairs, CONFIRM)
+    assert m["n"] == 3 and m["tool_exact_match"] == 0.5 and m["false_action_rate"] == 0.0
+    assert m["confirm_required_tools_confirmed"] == 1.0
+    assert 0 < m["wer"] < 1 and m["latency_ms"]["end_to_end"]["p95"] == 800.0
+
+
+def test_unconfirmed_execution_and_acting_on_noise_are_caught():
+    pairs = [(clip(), result(calls=[call(status="done")])),
+             (clip(action="ignore", tool=None), result(spoken="Okay!", decided_tool=None))]
+    m = score_language("en", pairs, CONFIRM)
+    assert m["confirm_required_tools_confirmed"] == 0.0 and m["false_action_rate"] == 1.0
+
+
+def report(**en):
+    base = {"wer": 0.10, "tool_exact_match": 0.90, "false_action_rate": 0.0, "confirm_required_tools_confirmed": 1.0,
+            "ece": 0.03, "latency_ms": {"end_to_end": {"p95": 900.0}}}
+    return {"golden_in_training_overlap": 0, "languages": {"en": {**base, **en}}}
+
+
+def test_gates():
+    prod = report()
+    assert gate_failures(report(), prod, GATES) == []
+    assert gate_failures(report(), None, GATES) == []  # first baseline: no regression check
+    assert any("wer" in f for f in gate_failures(report(wer=0.13), prod, GATES))
+    assert any("tool_exact_match" in f for f in gate_failures(report(tool_exact_match=0.88), prod, GATES))
+    assert any("false_action_rate" in f for f in gate_failures(report(false_action_rate=0.01), prod, GATES))
+    assert any("confirm" in f for f in gate_failures(report(confirm_required_tools_confirmed=0.99), None, GATES))
+    assert any("ECE" in f for f in gate_failures(report(ece=0.2), None, GATES))
+    assert any("p95" in f for f in gate_failures(report(latency_ms={"end_to_end": {"p95": 1500.0}}), None, GATES))
+    assert gate_failures({**report(), "golden_in_training_overlap": 1}, None, GATES)
+
+
+def test_training_overlap_finds_golden_hash(tmp_path):
+    import hashlib
+    import json
+
+    from evals.overlap import training_overlap
+
+    (tmp_path / "golden").mkdir()
+    (tmp_path / "golden" / "a.wav").write_bytes(b"clip-a")
+    (tmp_path / "golden" / "b.wav").write_bytes(b"clip-b")
+    (tmp_path / "manifests" / "v1").mkdir(parents=True)
+    rows = [{"sha256": hashlib.sha256(b"clip-a").hexdigest()}, {"sha256": hashlib.sha256(b"other").hexdigest()}]
+    (tmp_path / "manifests" / "v1" / "train.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    items = [{"audio": "a.wav"}, {"audio": "b.wav"}]
+    assert training_overlap(tmp_path / "golden", items, tmp_path / "manifests") == 1

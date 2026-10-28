@@ -1,0 +1,13 @@
+# services/tts/config.yaml
+tts:
+  device: cuda
+  # Pinned in deps.lock.md. chatterbox's from_pretrained() pulls "main", so the server downloads by commit itself.
+  repo_id: ResembleAI/chatterbox
+  revision: 5bb1f6ee58e5
+  files: [ve.pt, t3_mtl23ls_v2.safetensors, s3gen.pt, grapheme_mtl_merged_expanded_v1.json, conds.pt, Cangjie5_TC.json]
+  # One approved voice per language: a contracted voice actor's reference clip, or null for Chatterbox's
+  # built-in voice. Never a user's voice; the API has no way to upload one (cloning stays off in production).
+  voices:
+    en: null
+    es: null
+    fr: null

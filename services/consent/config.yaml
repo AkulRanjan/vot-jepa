@@ -1,0 +1,8 @@
+# services/consent/config.yaml  (legal values: US privacy counsel signs off before launch)
+consent:
+  # Training on audio from these states needs a written (e-signed) release (BIPA and similar laws).
+  release_required_states: [IL, TX, WA]
+  release_method: e_signed_release
+  methods: [checkbox, e_signed_release]
+  # Raw audio TTL in days. Deliberately unset: counsel sets it. Purge refuses to run until it is set.
+  raw_audio_ttl_days: null

@@ -1,0 +1,31 @@
+# services/gateway/config.yaml
+gateway:
+  sample_rate: 16000              # inside the gateway, in and out; transports/serializers resample once at the edge
+  default_language: en-US         # until the language head exists (Phase 3)
+  tools: [send_message]           # tenant allow-list; each needs contracts/tools/<name>.json
+  audio_preroll_secs: 0.5         # audio kept from before VAD fires, so the Talker hears the first word
+  audio_max_turn_secs: 30
+  # No auth in Phase 1: client-supplied user ids are ignored (every call is anonymous, nothing persisted)
+  # unless this is true. Dev only; never true in production.
+  trust_client_user_id: false
+  endpoints:
+    asr: ws://localhost:8000/v1/realtime
+    asr_model: mistralai/Voxtral-Mini-4B-Realtime-2602
+    decision: http://localhost:8010
+    consent: http://localhost:8030
+    tts: http://localhost:8020
+  consent_timeout_ms: 500
+  asr_connect_timeout_secs: 2
+  asr_reconnect_secs: 5
+  recording_notice:
+    en: This call is processed by an automated assistant and may be recorded.
+    es: Esta llamada la atiende un asistente automático y puede ser grabada.
+    fr: Cet appel est traité par un assistant automatique et peut être enregistré.
+  asr_down_apology:
+    en: Sorry, I didn't catch that. Could you say it again?
+    es: Perdona, no te he entendido. ¿Puedes repetirlo?
+    fr: Pardon, je n'ai pas compris. Pouvez-vous répéter ?
+  filler:
+    en: Give me a second, checking that.
+    es: Dame un segundo, lo estoy revisando.
+    fr: Une seconde, je vérifie.

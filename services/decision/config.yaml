@@ -1,0 +1,26 @@
+# services/decision/config.yaml  (starting values; tune on the golden set)
+decision:
+  provider: open            # open | jev | shadow
+  shadow_provider: null     # set to jev only in the Jev phase
+  timeout_ms: 250           # gateway -> decision service budget
+  provider_timeout_ms: 220  # provider budget inside the service, leaves room for HTTP within timeout_ms
+  act_threshold: 0.85
+  confirm_threshold: 0.55
+  open:
+    # Phase 1 reuses the Talker's vLLM server and model for decisions (docs/decisions/0002).
+    base_url: http://localhost:8001/v1
+    model: mistralai/Voxtral-Mini-3B-2507
+    calibration_temperature: 1.0   # fit on a held-out split in Phase 3; 1.0 = uncalibrated
+    max_tokens: 16
+    tool_prompt: |-
+      You pick the tool a voice assistant should call for the user's latest turn.
+      Tools:
+      {tools}
+      Answer with exactly one tool name, or none if no tool fits.
+    route_prompt: |-
+      You route a voice assistant's turn. Answer ignore if the speech is not addressed to the
+      assistant (TV, background noise, side talk). Answer delegate if it needs multi-step
+      background work (research, booking, comparing options). Otherwise answer respond.
+  jev:
+    model: jev-1.13.0
+    enabled_tenants: []

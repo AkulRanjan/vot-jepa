@@ -1,0 +1,12 @@
+# evals/gates.yaml   (editable by humans only; a hook blocks Claude from changing it)
+hard:
+  confirm_required_tools_confirmed: 1.00
+  golden_in_training_overlap: 0
+per_language_max_regression:        # relative to current production
+  wer: 0.02
+  tool_exact_match: 0.01
+  false_action_rate: 0.00
+calibration:
+  max_ece: 0.05
+latency_ms:
+  p95_end_to_end: 1200

@@ -1,0 +1,67 @@
+# The Phase 1 dev box: Linux, NVIDIA Container Toolkit, two GPUs (0: Talker; 1: streaming ASR + TTS).
+# Host networking, so every service reaches the others at the localhost URLs in the config files.
+#   docker compose -f infra/docker-compose.yml up        (make up)
+# Model revisions are the commits pinned in deps.lock.md.
+
+x-gpu0: &gpu0
+  deploy:
+    resources:
+      reservations:
+        devices: [{driver: nvidia, device_ids: ["0"], capabilities: [gpu]}]
+x-gpu1: &gpu1
+  deploy:
+    resources:
+      reservations:
+        devices: [{driver: nvidia, device_ids: ["1"], capabilities: [gpu]}]
+x-app: &app
+  build: {context: .., dockerfile: infra/Dockerfile, target: app}
+  network_mode: host
+  environment: {VA_VAR_DIR: /app/var}
+  volumes: ["../var:/app/var"]
+
+services:
+  asr:  # Voxtral Realtime behind vLLM's /v1/realtime WebSocket (flags from the model card)
+    <<: *gpu1
+    image: vllm/vllm-openai:v0.31.0
+    network_mode: host
+    environment: {VLLM_DISABLE_COMPILE_CACHE: "1", HF_TOKEN: "${HF_TOKEN:-}"}
+    volumes: ["hf-cache:/root/.cache/huggingface"]
+    # One generation per utterance at 80 ms per token: 4096 tokens covers about 5 minutes of continuous speech.
+    command: >-
+      mistralai/Voxtral-Mini-4B-Realtime-2602 --revision 2769294da956 --port 8000
+      --compilation-config '{"cudagraph_mode": "PIECEWISE"}' --max-model-len 4096 --gpu-memory-utilization 0.55
+
+  talker:  # Voxtral Mini 3B: audio in, text and tool calls out; also answers the decision service in Phase 1
+    <<: *gpu0
+    image: vllm/vllm-openai:v0.31.0
+    network_mode: host
+    environment: {HF_TOKEN: "${HF_TOKEN:-}"}
+    volumes: ["hf-cache:/root/.cache/huggingface"]
+    command: >-
+      mistralai/Voxtral-Mini-3B-2507 --revision 3060fe34b35b --port 8001
+      --tokenizer-mode mistral --config-format mistral --load-format mistral
+      --enable-auto-tool-choice --tool-call-parser mistral
+
+  tts:
+    <<: *gpu1
+    build: {context: .., dockerfile: infra/Dockerfile, target: tts}
+    network_mode: host
+    volumes: ["hf-cache:/root/.cache/huggingface"]
+    command: uvicorn --factory services.tts.server:create_app --host 127.0.0.1 --port 8020
+
+  decision:
+    <<: *app
+    command: uvicorn --factory services.decision.app:create_app --host 127.0.0.1 --port 8010
+    depends_on: [talker]
+
+  consent:
+    <<: *app
+    command: uvicorn --factory services.consent.app:create_app --host 127.0.0.1 --port 8030
+
+  gateway:
+    <<: *app
+    command: python -m services.gateway.bot -t webrtc --host 0.0.0.0 --port 7860
+    depends_on: [asr, talker, tts, decision, consent]
+
+volumes:
+  hf-cache:

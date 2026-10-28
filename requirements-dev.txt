@@ -1,0 +1,8 @@
+# Pinned; every line is also in deps.lock.md.
+pytest==9.1.1
+jsonschema==4.26.0
+PyYAML==6.0.3
+ruff==0.17.2
+mypy==2.4.0
+types-PyYAML==6.0.12.20260906
+types-jsonschema==4.26.0.20261006

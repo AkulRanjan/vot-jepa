@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "decision.schema.json",
+  "title": "Decision service contract",
+  "description": "Gateway -> decision service: DecisionRequest in, Decision out. Mirrors services/decision/provider.py; a test keeps the two in sync.",
+  "oneOf": [{"$ref": "#/$defs/DecisionRequest"}, {"$ref": "#/$defs/Decision"}],
+  "$defs": {
+    "DecisionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "turn_id", "transcript", "language", "audio_cues", "tool_names"],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1},
+        "turn_id": {"type": "string", "minLength": 1},
+        "transcript": {"type": "string", "description": "Latest ASR text for this turn, PII-redacted for vendors"},
+        "language": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", "description": "BCP-47"},
+        "audio_cues": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}},
+        "tool_names": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "history": {"type": "array", "items": {"type": "string"}, "description": "Last N turns, redacted"}
+      },
+      "examples": [
+        {
+          "session_id": "s-01",
+          "turn_id": "t-03",
+          "transcript": "text <PERSON> that I'm running late",
+          "language": "en-US",
+          "audio_cues": {"turn_end": 0.93, "frustration": 0.08},
+          "tool_names": ["send_message", "set_timer"],
+          "history": ["hi, I need to send a text"]
+        }
+      ]
+    },
+    "Decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "tool_confidence", "action", "action_confidence", "needs_system2", "provider", "latency_ms"],
+      "properties": {
+        "tool": {"type": ["string", "null"], "description": "One of the request's tool_names, or null"},
+        "tool_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "action": {"enum": ["act", "confirm", "clarify", "delegate", "ignore"]},
+        "action_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "needs_system2": {"type": "boolean"},
+        "provider": {"type": "string", "minLength": 1, "description": "open | jev | fallback | ..."},
+        "latency_ms": {"type": "number", "minimum": 0},
+        "raw": {"type": "object", "description": "Provider payload, logged, never acted on"}
+      },
+      "examples": [
+        {
+          "tool": "send_message",
+          "tool_confidence": 0.91,
+          "action": "act",
+          "action_confidence": 0.88,
+          "needs_system2": false,
+          "provider": "open",
+          "latency_ms": 95.2
+        }
+      ]
+    }
+  }
+}

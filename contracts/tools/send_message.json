@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/send_message.json",
+  "title": "send_message",
+  "description": "Send a text message to one of the user's contacts. Every tool schema sets x-requires-confirmation, and x-free-text on every argument (free-text arguments must come from the Talker).",
+  "x-requires-confirmation": true,
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recipient", "body", "channel"],
+  "properties": {
+    "recipient": {"type": "string", "minLength": 1, "description": "Contact name as the user said it", "x-free-text": true},
+    "body": {"type": "string", "minLength": 1, "maxLength": 1000, "x-free-text": true},
+    "channel": {"enum": ["sms", "email"], "x-free-text": false}
+  },
+  "examples": [
+    {"recipient": "Maria", "body": "Running ten minutes late", "channel": "sms"}
+  ]
+}

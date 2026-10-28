@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "delegate.schema.json",
+  "title": "System 1 <-> System 2 delegation",
+  "description": "DelegateTask goes on the task queue from the gateway; DelegateResult comes back on the event bus for the Talker to speak or deliver by callback.",
+  "oneOf": [{"$ref": "#/$defs/DelegateTask"}, {"$ref": "#/$defs/DelegateResult"}],
+  "$defs": {
+    "DelegateTask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "session_id", "turn_id", "goal", "slots", "language", "deadline", "callback_channel"],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "turn_id": {"type": "string", "minLength": 1},
+        "goal": {"type": "string", "minLength": 1, "description": "What the user wants done, in one sentence"},
+        "slots": {"type": "object", "description": "Arguments filled so far"},
+        "language": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", "description": "BCP-47, for the spoken result"},
+        "deadline": {"type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"},
+        "callback_channel": {"enum": ["in_call", "phone_callback", "push"]}
+      },
+      "examples": [
+        {
+          "task_id": "d-77",
+          "session_id": "s-01",
+          "turn_id": "t-05",
+          "goal": "Find a table for two near the user's office tomorrow at 7pm",
+          "slots": {"party_size": 2, "time": "19:00"},
+          "language": "en-US",
+          "deadline": "2026-10-24T16:00:00Z",
+          "callback_channel": "in_call"
+        }
+      ]
+    },
+    "DelegateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "status", "spoken_summary", "result"],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["succeeded", "failed"]},
+        "spoken_summary": {"type": "string", "minLength": 1, "description": "One or two sentences for the Talker to say"},
+        "result": {"type": "object", "description": "Structured result"}
+      },
+      "examples": [
+        {
+          "task_id": "d-77",
+          "status": "succeeded",
+          "spoken_summary": "I booked a table for two at 7pm tomorrow.",
+          "result": {"reservation_id": "r-123"}
+        }
+      ]
+    }
+  }
+}

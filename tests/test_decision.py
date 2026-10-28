@@ -1,0 +1,49 @@
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from services.decision.policy import route
+from services.decision.provider import Decision
+
+CONFIG = yaml.safe_load((Path(__file__).resolve().parents[1] / "services/decision/config.yaml").read_text())["decision"]
+CFG = SimpleNamespace(act_threshold=0.85, confirm_threshold=0.55, confirm_required_tools={"send_message"})
+
+
+def decision(**overrides: Any) -> Decision:
+    base: dict[str, Any] = dict(
+        tool="set_timer", tool_confidence=0.9, action="act", action_confidence=0.9,
+        needs_system2=False, provider="open", latency_ms=10.0,
+    )
+    return Decision(**{**base, **overrides})
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        ({}, "act"),
+        ({"tool_confidence": 0.85}, "act"),
+        ({"tool_confidence": 0.6}, "confirm"),
+        ({"tool_confidence": 0.2}, "clarify"),
+        ({"needs_system2": True}, "delegate"),
+        ({"action": "ignore", "needs_system2": True}, "ignore"),
+        ({"tool": "send_message", "tool_confidence": 0.99}, "confirm"),
+        ({"tool": "send_message", "tool_confidence": 0.2}, "clarify"),
+    ],
+)
+def test_route(overrides, expected):
+    assert route(decision(**overrides), CFG) == expected
+
+
+def test_default_provider_is_open():
+    assert CONFIG["provider"] == "open"
+
+
+def test_vendor_model_is_pinned():
+    assert not CONFIG["jev"]["model"].endswith("latest")
+
+
+def test_thresholds_are_ordered():
+    assert 0 < CONFIG["confirm_threshold"] < CONFIG["act_threshold"] <= 1

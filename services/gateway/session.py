@@ -1,0 +1,55 @@
+"""Per-call state shared by the gateway's processors, observer and tool handlers."""
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from loguru import logger
+
+from services.consent.store import Consent, now
+from services.consent.userdata import AudioStore, EventStore
+from services.decision.policy import route
+from services.decision.provider import Action, Decision
+
+
+@dataclass
+class Session:
+    session_id: str
+    consent: Consent | None
+    language: str
+    events: EventStore
+    audio: AudioStore
+    policy: Any  # DecisionConfig: thresholds and confirm-required tools
+    turn: int = 0
+    audio_buffer: bytearray = field(default_factory=bytearray)
+    decision: "asyncio.Task[Decision] | None" = None
+    _route: tuple[int, Action] | None = None
+    # (turn, tool, canonical args) the user was asked to confirm; valid only on the next turn.
+    pending_confirmation: tuple[int, str, str] | None = None
+    tool_calls: list[dict] = field(default_factory=list)  # every Talker tool call and what happened to it
+
+    @property
+    def turn_id(self) -> str:
+        return f"t-{self.turn}"
+
+    async def resolve_route(self) -> tuple[Decision, Action]:
+        """The routed action for the current turn, computed once; the gate and tool handlers share it."""
+        assert self.decision is not None, "no decision started for this turn"
+        d = await self.decision
+        if self._route is None or self._route[0] != self.turn:
+            self._route = (self.turn, route(d, self.policy))
+            await self.emit("turn.decided", latency_ms={"decision": d.latency_ms}, action=self._route[1],
+                            tool=d.tool, tool_confidence=d.tool_confidence, provider=d.provider)
+        return d, self._route[1]
+
+    def event(self, name: str, latency_ms: dict[str, float] | None = None, **payload: Any) -> dict:
+        return {
+            "event": name, "session_id": self.session_id, "turn_id": self.turn_id, "timestamp": now(),
+            "consent_id": self.consent.consent_id if self.consent else None, "language": self.language,
+            "latency_ms": latency_ms or {}, "payload": payload,
+        }
+
+    async def emit(self, name: str, latency_ms: dict[str, float] | None = None, **payload: Any) -> None:
+        try:
+            await asyncio.to_thread(self.events.append, self.event(name, latency_ms, **payload), self.consent)
+        except Exception as e:  # events must never break or stall the call
+            logger.error(f"event {name} dropped: {type(e).__name__}: {e}")

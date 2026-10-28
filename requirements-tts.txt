@@ -1,0 +1,4 @@
+# TTS server only (GPU box). chatterbox-tts pins torch==2.6.0 and transformers==5.2.0 itself.
+# huggingface_hub comes in through transformers; services/tts/server.py imports it to pin the model commit.
+-r requirements.txt
+chatterbox-tts==0.1.7
