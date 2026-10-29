@@ -107,3 +107,30 @@ def test_wav_header_check():
         check_wav_header(wav(width=4)[:44])
     with pytest.raises(TTSFailed):
         check_wav_header(b"RIFF" + b"\x00" * 40)
+
+
+def test_sentences_failing_at_once_switch_voices_once(monkeypatch):
+    """Pipecat synthesises sentences concurrently: two primary failures must not skip past the fallback."""
+    switched: list[str] = []
+
+    async def go():
+        async with aiohttp.ClientSession() as http:
+            tts = HttpTTSService(base_url="http://primary", fallback_url="http://fallback", aiohttp_session=http,
+                                 language="en-US", timeout_secs=1, on_fallback=switched.append)
+
+            async def fake_speak(url, text, context_id):
+                await asyncio.sleep(0.05)  # both sentences are in flight before either fails
+                if "primary" in url:
+                    raise TTSFailed("down")
+                yield TTSAudioRawFrame(b"\x00\x00", 16_000, 1)
+
+            monkeypatch.setattr(tts, "_speak", fake_speak)
+
+            async def drain(text):
+                return [f async for f in tts.run_tts(text, text)]
+
+            return await asyncio.gather(drain("one"), drain("two"), drain("three"))
+
+    results = asyncio.run(go())
+    assert all(any(isinstance(f, TTSAudioRawFrame) for f in r) for r in results)
+    assert len(switched) == 1

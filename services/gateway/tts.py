@@ -66,22 +66,26 @@ class HttpTTSService(TTSService):
     @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         started = False
+        voice = self._active
         try:
             while True:
                 try:
-                    async for frame in self._speak(self._urls[self._active], text, context_id):
+                    async for frame in self._speak(self._urls[voice], text, context_id):
                         started = True
                         yield frame
                     return
                 except (aiohttp.ClientError, TimeoutError, asyncio.IncompleteReadError, TTSFailed) as e:
                     why = f"{type(e).__name__}: {e}" if isinstance(e, TTSFailed) else type(e).__name__
-                    if self._active + 1 >= len(self._urls):
+                    if voice + 1 >= len(self._urls):
                         yield ErrorFrame(error=f"TTS failed ({why})")
                         yield TTSStoppedFrame(context_id=context_id)
                         return
-                    self._active += 1  # the rest of the call uses the fallback voice
-                    if self._on_fallback:
-                        self._on_fallback(why)
+                    voice += 1
+                    # Sentences can fail at once: only the first switch counts, and the index never passes the end.
+                    if self._active < voice:
+                        self._active = voice  # the rest of the call uses the fallback voice
+                        if self._on_fallback:
+                            self._on_fallback(why)
                     if started:  # audio already played: retrying would repeat the start of the sentence
                         return
         finally:

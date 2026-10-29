@@ -25,4 +25,5 @@ docs/playbook.md. Decisions: docs/decisions/ (read before proposing alternatives
 - Long GPU jobs: write the script and a dry-run mode; a human launches the real run.
 
 ## Commands
-- make test | make lint | make eval-golden | make up (docker compose)
+- make test | make lint | make eval-golden | make eval-system2 | make test-integration | make up (docker compose)
+- Runbooks for the human-run gates: docs/runbooks/phase1-gate.md, phase2-gate.md
