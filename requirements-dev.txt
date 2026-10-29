@@ -7,3 +7,4 @@ mypy==2.4.0
 types-PyYAML==6.0.12.20260906
 types-jsonschema==4.26.0.20261006
 uv==0.11.6  # compiles infra/constraints/*.txt
+fakeredis==2.40.0  # bus unit tests

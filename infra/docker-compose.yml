@@ -65,10 +65,26 @@ services:
     environment: {VA_VAR_DIR: /app/var, VA_LEDGER_KEY: "${VA_LEDGER_KEY:?set VA_LEDGER_KEY in .env}"}
     command: uvicorn --factory services.consent.app:create_app --host 127.0.0.1 --port 8030
 
+  valkey:  # the System 1 <-> System 2 bus (Redis protocol, BSD-3); localhost only, append-only for durability
+    image: valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
+    network_mode: host
+    volumes: ["valkey-data:/data"]
+    command: valkey-server --bind 127.0.0.1 --port 6379 --appendonly yes --save ""
+
+  agent:  # System 2: delegate tasks in, results out (docs/decisions/0004)
+    <<: *app
+    environment: {VA_VAR_DIR: /app/var, ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"}
+    # The host's Docker socket starts the run_python sandboxes. Dev box only: whoever controls this container
+    # controls the host's Docker. Staging and production run sandboxes on an isolated pool (ADR 0004).
+    volumes: ["../var:/app/var", "/var/run/docker.sock:/var/run/docker.sock"]
+    command: python -m services.agent.worker
+    depends_on: [valkey]
+
   gateway:
     <<: *app
     command: python -m services.gateway.bot -t webrtc --host 0.0.0.0 --port 7860
-    depends_on: [asr, talker, tts, tts-fallback, decision, consent]
+    depends_on: [asr, talker, tts, tts-fallback, decision, consent, valkey]
 
 volumes:
   hf-cache:
+  valkey-data:

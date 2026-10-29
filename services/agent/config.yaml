@@ -1,0 +1,57 @@
+# services/agent/config.yaml  (System 2; design and decisions: docs/decisions/0004)
+agent:
+  bus:                                  # Valkey (Redis protocol) streams, shared with the gateway
+    url: redis://localhost:6379/0
+    tasks_stream: delegate:tasks        # DelegateTask in (consumer group below)
+    group: agent
+    results_prefix: "delegate:results:" # + session_id: DelegateResult out, read by the gateway holding the call
+    callbacks_stream: delegate:callbacks  # results for calls that ended: phone callback or push
+    live_prefix: "session:live:"        # + session_id, refreshed by the gateway while the call is up
+    live_ttl_secs: 15
+    done_prefix: "delegate:done:"       # + task_id: a result is published once
+    delivered_prefix: "delegate:delivered:"  # + task_id: a result is spoken or called back once
+    key_ttl_secs: 86400
+    results_ttl_secs: 3600              # user text in results streams expires
+    stream_maxlen: 10000
+    reclaim_idle_secs: 300              # a task a dead worker held this long is run again
+  workers: 4                            # tasks run at once per agent process
+  brain:
+    provider: anthropic                 # anthropic (hosted, default), or an openai_compat entry below
+    anthropic:
+      model: claude-opus-5-5            # claude-sonnet-5-5 costs less; compare with evals/system2_eval.py
+      max_tokens: 2048
+      max_retries: 2                    # SDK retries with backoff on 429/5xx/connection errors
+      timeout_secs: 60
+    openai_compat:                      # one entry is picked with --brain for evals/system2_eval.py
+      dots3-note:
+        base_url: http://localhost:8002/v1
+        model: dots-studio/dots3-note-prev   # revision 1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b; multi-GPU node
+      hermes-4-14b:
+        base_url: http://localhost:8003/v1
+        model: NousResearch/Hermes-4-14B     # revision d6ce765c8b83f847357b98254be079afa0c6ca76
+      max_tokens: 2048
+      timeout_secs: 60
+  max_steps: 8                          # brain calls per task
+  budget_warning_step: 6                # from this step on, tool results carry a "finish now" note
+  tool_result_max_chars: 4000           # longer tool output is cut before it goes back to the brain
+  tools: [run_python, web_search, read_page]   # tenant allow-list; each skill uses a subset
+  sandbox:                              # run_python: one throwaway container per run, no network, no mounts
+    image: python:3.13.15-slim@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
+    timeout_secs: 20
+    memory: 256m
+    cpus: "0.5"
+    pids_limit: 64
+    output_max_bytes: 16000
+  web:                                  # web_search / read_page: Wikipedia's API only (no key, no arbitrary URLs)
+    api: "https://{lang}.wikipedia.org/w/api.php"
+    languages: [en, es, fr]
+    # Wikimedia's robot policy (https://w.wiki/4wJS) needs a User-Agent naming the operator with a contact (URL or
+    # email). Without one the API answers 403 and lookups fail with a clear error. The owner fills this in.
+    user_agent: "voice-agent-system2/0.1 (operator contact not set)"
+    timeout_secs: 10
+    search_results: 5
+    page_max_chars: 6000
+  failure_lines:                        # spoken when a task cannot finish
+    en: Sorry, I couldn't finish that. Please try again later.
+    es: Perdona, no he podido terminarlo. Inténtalo de nuevo más tarde.
+    fr: Désolé, je n'ai pas pu terminer. Réessayez plus tard.

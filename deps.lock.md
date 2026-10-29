@@ -45,3 +45,18 @@ The images install only these hashed locks (`pip install --require-hashes --no-d
 Regenerate after any requirements change: `uv pip compile <requirements> --python-platform x86_64-manylinux_2_28
 --python-version 3.13 --generate-hashes -o infra/constraints/<image>.txt` (app: add `-c` with the dev venv's
 `pip freeze` so the image matches what the tests ran), then `python infra/constraints/licenses.py`.
+
+## System 2 (Phase 2)
+
+| item | version/commit | license | verified_by |
+| --- | --- | --- | --- |
+| redis (redis-py, the bus client) | 8.1.0 | MIT (package metadata) | |
+| anthropic (Python SDK, hosted System 2 brain) | 2.3.0 | Apache-2.0 (package classifier) | |
+| fakeredis (dev: bus unit tests) | 2.40.0 | BSD-3-Clause (package metadata) | |
+| Valkey (Docker image valkey/valkey, the bus) | 8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a | BSD-3-Clause (project license) | |
+| Docker CLI (static binary copied into the app image from docker:cli) | 29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca | Apache-2.0 (project license) | |
+| Anthropic API, model claude-opus-5-5 (hosted brain, default) | model id pinned in services/agent/config.yaml | Anthropic commercial terms; verify data retention before real user tasks | |
+| dots-studio/dots3-note-prev (benchmark brain, not deployed) | 1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b | Apache-2.0 (model card tag) | |
+| NousResearch/Hermes-4-14B (benchmark brain, not deployed) | d6ce765c8b83f847357b98254be079afa0c6ca76 | Apache-2.0 (model card tag; the playbook says verify) | |
+| NousResearch/hermes-agent (read for patterns, not vendored, not installed) | 9fc982ecd0a4b83d0e5fa2a863c7106235aa7d59 | MIT (LICENSE file) | |
+| Wikipedia API (lookup tool) | MediaWiki action API, live | Text CC BY-SA 4.0: results keep the source URL; follow Wikimedia's API and robot policies | |

@@ -36,6 +36,7 @@ from services.decision.fallback import with_timeout_fallback
 from services.decision.provider import Decision, DecisionProvider, DecisionRequest
 from services.decision.settings import tool_contracts
 from services.gateway.session import Session
+from services.gateway.system2 import DelegateFrame
 
 INAUDIBLE = "(inaudible)"  # stands in for a turn with no transcript; an empty user message is a 400 for the Talker
 
@@ -176,7 +177,8 @@ class DecisionGate(FrameProcessor):
                 self._delegated_turn = self._s.turn
                 lang = self._s.language.split("-")[0]
                 await self.push_frame(TTSSpeakFrame(self._filler.get(lang, self._filler["en"])))
-                self._s.emit_soon("turn.delegated")  # shortcut: System 2 arrives in Phase 2; nothing consumes this yet
+                await self.push_frame(DelegateFrame(goal=self._s.transcript))  # to System2Bridge
+                self._s.emit_soon("turn.delegated")
         elif isinstance(frame, LLMTextFrame) and self._dropping:
             return
         elif isinstance(frame, LLMFullResponseEndFrame):

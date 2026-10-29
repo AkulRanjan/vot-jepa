@@ -35,6 +35,7 @@ from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
+from services.agent.bus import DelegateBus
 from services.consent.store import Consent
 from services.consent.userdata import AudioStore, EventStore
 from services.decision import settings
@@ -44,6 +45,7 @@ from services.gateway.latency import LatencyProbe
 from services.gateway.processors import AudioFormatGuard, DecisionGate, TurnAudioBuffer, TurnRouter, tool_handler
 from services.gateway.session import Session
 from services.gateway.stt import VllmRealtimeSTTService
+from services.gateway.system2 import System2Bridge
 from services.gateway.tts import HttpTTSService
 from services.talker.client import build_talker, tool_schemas
 
@@ -129,7 +131,8 @@ async def turn_detectors() -> TurnDetectors:
 
 def build_pipeline(session: Session, source: FrameProcessor, sink: FrameProcessor, *, decider: DecisionProvider,
                    http: aiohttp.ClientSession, detectors: TurnDetectors, stt: FrameProcessor | None = None,
-                   recording_notice: bool = False) -> Pipeline:
+                   recording_notice: bool = False, bus: DelegateBus | None = None,
+                   callback_channel: str = "push") -> Pipeline:
     talker = build_talker(session.language, talker_stall(session))
     talker.register_function(None, tool_handler(session, tuple(CFG["tools"]), CFG["confirm_words"]))
     context = LLMContext(tools=ToolsSchema(standard_tools=tool_schemas(CFG["tools"])))
@@ -160,6 +163,7 @@ def build_pipeline(session: Session, source: FrameProcessor, sink: FrameProcesso
         TurnRouter(session, decider, tuple(CFG["tools"]), session.policy.timeout_ms, RATE),
         talker,
         DecisionGate(session, CFG["filler"]),
+        System2Bridge(session, bus, CFG["system2"], CFG["system2_lines"], callback_channel),
         tts,
         AudioFormatGuard(RATE, "TTS output"),
         sink,
@@ -200,9 +204,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     quiet_logs()
     session, detectors = await asyncio.gather(open_session(call_body(runner_args)), turn_detectors())
     decider = HttpDecisionProvider(CFG["endpoints"]["decision"])
+    bus = DelegateBus.connect(os.environ.get("VA_BUS_URL")) if CFG["system2"]["enabled"] else None
+    # Phone calls get their System 2 results by a call back once they hang up; app calls by a push.
+    channel = "phone_callback" if runner_args.call_data is not None else "push"
     async with aiohttp.ClientSession() as http:
         pipeline = build_pipeline(session, transport.input(), transport.output(), decider=decider, http=http,
-                                  detectors=detectors, recording_notice=True)
+                                  detectors=detectors, recording_notice=True, bus=bus, callback_channel=channel)
         worker = PipelineWorker(pipeline, params=pipeline_params(), observers=[LatencyProbe(session)])
         runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
 
@@ -220,6 +227,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         await runner.add_workers(worker)
         await runner.run()
     await decider.aclose()
+    if bus is not None:
+        await bus.aclose()
     await session.flush()
 
 

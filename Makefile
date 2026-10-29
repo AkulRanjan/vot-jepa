@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: test lint test-integration eval-golden up
+.PHONY: test lint test-integration eval-golden eval-system2 up
 
 test:
 	$(PY) -m pytest
@@ -15,6 +15,10 @@ test-integration:
 
 eval-golden:
 	$(PY) -m evals.golden_eval
+
+# System 2 task success by type (real brain, Docker, Wikipedia). BRAIN=dots3-note etc. for a benchmark brain.
+eval-system2:
+	$(PY) -m evals.system2_eval $(if $(BRAIN),--brain $(BRAIN))
 
 up:
 	docker compose --env-file .env -f infra/docker-compose.yml up

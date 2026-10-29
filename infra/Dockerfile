@@ -5,6 +5,9 @@ WORKDIR /app
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1
 
 FROM base AS app
+# The static docker CLI only (no daemon): the agent starts run_python sandboxes through the host's socket.
+COPY --from=docker:29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca \
+     /usr/local/bin/docker /usr/local/bin/docker
 COPY infra/constraints/app.txt /tmp/lock.txt
 RUN pip install --require-hashes --no-deps -r /tmp/lock.txt
 COPY contracts contracts

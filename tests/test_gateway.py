@@ -41,6 +41,7 @@ from services.gateway.processors import (
 )
 from services.gateway.session import Session
 from services.gateway.stt import VllmRealtimeSTTService
+from services.gateway.system2 import DelegateFrame
 
 RATE = 16_000
 CHUNK = b"\x01\x00" * 320  # 20 ms of 16 kHz mono int16
@@ -283,7 +284,7 @@ REPLY = [LLMFullResponseStartFrame(), LLMTextFrame("Sure, sending it."), LLMFull
 @pytest.mark.parametrize("kw, expected", [
     ({}, [LLMFullResponseStartFrame, LLMTextFrame, LLMFullResponseEndFrame]),
     ({"action": "ignore"}, [LLMFullResponseStartFrame, LLMFullResponseEndFrame]),
-    ({"needs_system2": True}, [TTSSpeakFrame, LLMFullResponseStartFrame, LLMFullResponseEndFrame]),
+    ({"needs_system2": True}, [TTSSpeakFrame, DelegateFrame, LLMFullResponseStartFrame, LLMFullResponseEndFrame]),
 ])
 def test_decision_gate(tmp_path, kw, expected):
     s = session(tmp_path)

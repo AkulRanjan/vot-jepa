@@ -1,0 +1,9 @@
+{"id": "compute-mortgage-en", "type": "compute", "language": "en-US", "goal": "What would the monthly payment be on a 300,000 dollar mortgage at 6 percent interest over 30 years?", "expect": {"number": 1798.65, "tolerance": 1.0}}
+{"id": "compute-split-en", "type": "compute", "language": "en-US", "goal": "If we split a 187 dollar and 40 cent dinner bill four ways and add a 20 percent tip, how much does each person pay?", "expect": {"number": 56.22, "tolerance": 0.02}}
+{"id": "compute-weekday-es", "type": "compute", "language": "es-US", "goal": "¿Qué día de la semana será el 15 de marzo de 2027?", "expect": {"contains": [["lunes", "monday"]]}}
+{"id": "lookup-capital-en", "type": "lookup", "language": "en-US", "goal": "What is the capital of Australia?", "expect": {"contains": [["canberra"]]}}
+{"id": "lookup-author-en", "type": "lookup", "language": "en-US", "goal": "Who wrote the novel One Hundred Years of Solitude?", "expect": {"contains": [["garcia marquez"]]}}
+{"id": "lookup-moon-es", "type": "lookup", "language": "es-US", "goal": "¿En qué año llegó el ser humano a la Luna por primera vez?", "expect": {"contains": [["1969"]]}}
+{"id": "draft-landlord-en", "type": "draft", "language": "en-US", "goal": "Write an email to my landlord Mark saying the kitchen sink has been leaking since Monday and asking when someone can come to fix it.", "expect": {"contains": [["mark"], ["sink"], ["monday"]], "result_field": "text"}}
+{"id": "draft-sister-en", "type": "draft", "language": "en-US", "goal": "Draft a text to my sister Ana saying I'll pick her up at the airport at 6 pm on Friday.", "expect": {"contains": [["ana"], ["airport"], ["friday"]], "result_field": "text"}}
+{"id": "draft-boss-es", "type": "draft", "language": "es-US", "goal": "Escribe un mensaje para mi jefe Luis diciendo que hoy llegaré media hora tarde por el tráfico.", "expect": {"contains": [["luis"], ["trafico"], ["media hora", "30 minutos"]], "result_field": "text"}}

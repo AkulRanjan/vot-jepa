@@ -21,8 +21,9 @@ decision:
       Answer with exactly one tool name, or none if no tool fits.
     route_prompt: |-
       You route a voice assistant's turn. Answer ignore if the speech is not addressed to the
-      assistant (TV, background noise, side talk). Answer delegate if it needs multi-step
-      background work (research, booking, comparing options). Otherwise answer respond.
+      assistant (TV, background noise, side talk). Answer delegate only for work a quick spoken
+      reply cannot do well: an exact calculation, looking up a fact, or writing something longer
+      than a sentence or two (an email, a message, a plan). Otherwise answer respond.
   jev:
     model: jev-1.13.0
     enabled_tenants: []

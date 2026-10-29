@@ -10,3 +10,5 @@ jsonschema==4.26.0
 PyYAML==6.0.3
 numpy==2.5.4
 loguru==0.7.3
+redis==8.1.0          # System 1 <-> System 2 bus (Valkey)
+anthropic==2.3.0      # System 2 hosted brain

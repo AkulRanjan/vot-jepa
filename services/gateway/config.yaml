@@ -65,6 +65,21 @@ gateway:
     en: Sorry, I'm having trouble right now. Please try again in a moment.
     es: Perdona, estoy teniendo problemas. Inténtalo de nuevo en un momento.
     fr: Désolé, j'ai un problème. Réessayez dans un instant.
+  system2:                        # delegate turns go to services/agent over the bus (services/agent/config.yaml)
+    enabled: true
+    submit_timeout_secs: 0.5      # queueing the task; the call never waits longer
+    deadline_secs: 120            # the agent gives up after this and reports a failure
+    slow_notice_secs: 20          # no result by then: tell the caller it is still coming
+    poll_ms: 500
+  system2_lines:
+    slow:
+      en: This is taking a little longer. I'll tell you as soon as I have it.
+      es: Esto está tardando un poco más. Te lo digo en cuanto lo tenga.
+      fr: Ça prend un peu plus de temps. Je vous le dis dès que je l'ai.
+    unavailable:
+      en: Sorry, I can't look into that right now. Please try again later.
+      es: Perdona, ahora no puedo revisarlo. Inténtalo más tarde.
+      fr: Désolé, je ne peux pas vérifier ça maintenant. Réessayez plus tard.
   filler:
     en: Give me a second, checking that.
     es: Dame un segundo, lo estoy revisando.
