@@ -3,7 +3,7 @@ tts:
   device: cuda
   # Pinned in deps.lock.md. chatterbox's from_pretrained() pulls "main", so the server downloads by commit itself.
   repo_id: ResembleAI/chatterbox
-  revision: 5bb1f6ee58e5
+  revision: 5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18
   files: [ve.pt, t3_mtl23ls_v2.safetensors, s3gen.pt, grapheme_mtl_merged_expanded_v1.json, conds.pt, Cangjie5_TC.json]
   # One approved voice per language: a contracted voice actor's reference clip, or null for Chatterbox's
   # built-in voice. Never a user's voice; the API has no way to upload one (cloning stays off in production).
@@ -11,3 +11,20 @@ tts:
     en: null
     es: null
     fr: null
+  # Fallback voice server (VoxCPM2, port 8021): the gateway switches a call to it when Chatterbox fails.
+  fallback:
+    repo_id: openbmb/VoxCPM2
+    revision: 32279effe8c19989596f05d353d1447f51d9e915
+    optimize: true                 # torch.compile + warm-up at start; set false to debug
+    inference_timesteps: 10
+    cfg_value: 2.0
+    # A contracted actor's clip per language, or null: then the server synthesizes one anchor clip at start
+    # (fixed seed) and uses it as the reference, so every sentence of a call has the same synthetic voice.
+    # French is not listed: VoxCPM2's French support is unverified.
+    voices:
+      en: null
+      es: null
+    seed: 1234
+    anchor_text:
+      en: Hello, I'm your assistant. I'll keep this short and clear.
+      es: Hola, soy tu asistente. Voy a ser breve y claro.

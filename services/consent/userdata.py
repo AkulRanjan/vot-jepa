@@ -18,7 +18,8 @@ SAMPLE_RATE = 16_000
 
 
 def may_persist_audio(consent: Consent | None) -> bool:
-    return consent is not None and consent.active and consent.train_audio
+    # Keeping a recording needs consent to record it as well as to train on it (counsel to confirm).
+    return consent is not None and consent.active and consent.record and consent.train_audio
 
 
 def may_keep_text(consent: Consent | None) -> bool:

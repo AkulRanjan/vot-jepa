@@ -1,4 +1,9 @@
-# TTS server only (GPU box). chatterbox-tts pins torch==2.6.0 and transformers==5.2.0 itself.
-# huggingface_hub comes in through transformers; services/tts/server.py imports it to pin the model commit.
--r requirements.txt
+# TTS server (Chatterbox, GPU box), its own image. Not -r requirements.txt: chatterbox-tts 0.1.7 pins gradio 6.8.0,
+# which needs starlette<1.0, so it cannot share the app image's dependency set. Full hashed lock:
+# infra/constraints/tts.txt. Every line is also in deps.lock.md.
 chatterbox-tts==0.1.7
+fastapi==0.162.0
+uvicorn==0.54.0
+PyYAML==6.0.3
+numpy==2.5.4
+huggingface_hub==1.33.0

@@ -18,7 +18,8 @@ Built against pinned versions whose source was read: pipecat-ai 1.14.0, vLLM 0.3
 4. **Audio format**: Pipecat frames are 16 kHz mono **int16** PCM. float32 applies to our model code (heads, training).
    The gateway asserts 16 kHz mono at transport input and TTS output; Twilio's serializer does the one 8 to 16 kHz resample.
 5. **Confirmation**: `route()` never auto-acts a tool whose contract sets `x-requires-confirmation`. The call runs only
-   when the Talker repeats the exact same call on the very next turn, after asking the user to confirm.
+   when the Talker repeats the exact same call on the very next turn, after asking the user to confirm (0003 adds:
+   and that turn's transcript is an explicit yes).
 6. **No auth yet**: client-supplied user ids are ignored unless `trust_client_user_id` (dev only), so every Phase 1
    call is anonymous and persists nothing. Consent lookups fail closed.
 7. **Events** go through the consent gate into local SQLite (`var/events.sqlite`) in place of the bus. No transcript
@@ -26,9 +27,9 @@ Built against pinned versions whose source was read: pipecat-ai 1.14.0, vLLM 0.3
 8. **Recording notice** plays on every call, not only phone calls: simpler, and never wrong.
 
 ## Not wired in Phase 1 (connection-map failure behaviors and others)
-Fallback TTS voice (VoxCPM2), the Talker's "one moment" line and retry, Smart Turn to fixed-silence fallback,
-per-language TTS text normalization, the language head (calls use `default_language`), audio cues (empty until the
-listen heads), System 2 (delegate speaks the filler and emits `turn.delegated`; nothing consumes it yet).
+Superseded in part by 0003, which wired the fallback TTS voice, the Talker's "one moment" line and retry, the fixed
+silence timeout behind Smart Turn, per-call language selection and the review fixes. Still not wired: per-language
+TTS text normalization, the language head, audio cues (empty until the listen heads), and System 2 (Phase 2).
 ASR down: the gateway apologises and asks the user to repeat, and reconnects in the background.
 
 ## Revisit when

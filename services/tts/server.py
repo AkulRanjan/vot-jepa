@@ -1,10 +1,12 @@
-"""TTS server: Chatterbox Multilingual behind HTTP, one sentence per request (the gateway sends sentences
-as the Talker produces them). Runs on the GPU box, where `chatterbox-tts` and torch are installed:
+"""TTS servers: Chatterbox Multilingual (primary) and VoxCPM2 (fallback voice) behind the same HTTP API, one
+sentence per request (the gateway sends sentences as the Talker produces them). Run on the GPU box:
 
-    uvicorn --factory services.tts.server:create_app --port 8020
+    uvicorn --factory services.tts.server:create_app --port 8020            # requirements-tts.txt
+    uvicorn --factory services.tts.server:create_fallback_app --port 8021   # requirements-tts-fallback.txt
 """
 import asyncio
 import io
+import tempfile
 import threading
 import wave
 from collections.abc import Callable
@@ -60,16 +62,53 @@ def load_chatterbox(cfg: dict[str, Any]) -> Synth:
     return synth
 
 
-def create_app(synth: Synth | None = None) -> FastAPI:
-    engine = synth or load_chatterbox(CONFIG)
-    app = FastAPI(title="tts")
+def load_voxcpm(cfg: dict[str, Any], device: str) -> Synth:
+    """VoxCPM2 (voxcpm 2.0.3, voxcpm/core.py). It has no language id: it reads the language from the text."""
+    import torch  # type: ignore[import-not-found]
+    from huggingface_hub import snapshot_download  # type: ignore[import-not-found]
+    from voxcpm import VoxCPM  # type: ignore[import-not-found]
+
+    ckpt = snapshot_download(cfg["repo_id"], revision=cfg["revision"])
+    # No denoiser: it is for cleaning user-supplied prompt audio, which this server never accepts.
+    model = VoxCPM(voxcpm_model_path=ckpt, zipenhancer_model_path=None, enable_denoiser=False,
+                   optimize=cfg["optimize"], device=device)
+    rate = model.tts_model.sample_rate
+    anchors, voices = Path(tempfile.mkdtemp(prefix="voxcpm-voices-")), {}
+    for lang, reference in cfg["voices"].items():
+        if not reference:  # no contracted voice yet: one fixed synthetic voice per language
+            torch.manual_seed(cfg["seed"])
+            reference = anchors / f"{lang}.wav"
+            reference.write_bytes(to_wav(model.generate(text=cfg["anchor_text"][lang]), rate))
+        voices[lang] = str(reference)
+    lock = threading.Lock()
+
+    def synth(text: str, lang: str) -> tuple[np.ndarray, int]:
+        with lock:
+            wav = model.generate(text=text, reference_wav_path=voices[lang], cfg_value=cfg["cfg_value"],
+                                 inference_timesteps=cfg["inference_timesteps"])
+        return wav, rate
+
+    return synth
+
+
+def tts_app(title: str, engine: Synth, languages: dict[str, Any]) -> FastAPI:
+    app = FastAPI(title=title)
 
     @app.post("/tts")
     async def tts(body: SpeakIn) -> Response:
         lang = body.language.split("-")[0]
-        if lang not in CONFIG["voices"]:
+        if lang not in languages:
             raise HTTPException(422, f"no approved voice for {lang!r}")
         samples, sample_rate = await asyncio.to_thread(engine, body.text, lang)
         return Response(to_wav(samples, sample_rate), media_type="audio/wav")
 
     return app
+
+
+def create_app(synth: Synth | None = None) -> FastAPI:
+    return tts_app("tts", synth or load_chatterbox(CONFIG), CONFIG["voices"])
+
+
+def create_fallback_app(synth: Synth | None = None) -> FastAPI:
+    cfg = CONFIG["fallback"]
+    return tts_app("tts-fallback", synth or load_voxcpm(cfg, CONFIG["device"]), cfg["voices"])

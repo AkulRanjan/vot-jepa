@@ -27,11 +27,21 @@ Nothing marked unverified touches production or training data. See docs/playbook
 | loguru | 0.7.3 | MIT (package classifier) | |
 | aiortc (via pipecat webrtc extra) | 1.15.0 | BSD-3-Clause (package metadata) | |
 | onnxruntime (via pipecat) | 1.31.0 | MIT (package metadata) | |
-| vLLM (Docker image vllm/vllm-openai) | v0.31.0 (amd64 sha256:a4a4c0437bf7...) | Apache-2.0 (PyPI metadata) | |
-| python base image | 3.13-slim | PSF | |
-| mistralai/Voxtral-Mini-4B-Realtime-2602 (streaming ASR) | 2769294da956 | Apache-2.0 (model card tag) | |
-| mistralai/Voxtral-Mini-3B-2507 (Talker; Phase 1 decision LLM) | 3060fe34b35b | Apache-2.0 (model card tag) | |
-| ResembleAI/chatterbox (TTS weights, multilingual files) | 5bb1f6ee58e5 | MIT (model card tag) | |
+| vLLM (Docker image vllm/vllm-openai) | v0.31.0@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3 (index; amd64 sha256:a4a4c0437bf7240089da5f08aa370c4aee17ae5290f7a3b468825ee26c4c3a6b) | Apache-2.0 (PyPI metadata) | |
+| python base image | 3.13.15-slim@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b (matches the dev venv, Python 3.13.15) | PSF | |
+| mistralai/Voxtral-Mini-4B-Realtime-2602 (streaming ASR) | 2769294da9567371363522aac9bbcfdd19447add | Apache-2.0 (model card tag) | |
+| mistralai/Voxtral-Mini-3B-2507 (Talker; Phase 1 decision LLM) | 3060fe34b35ba5d44202ce9ff3c097642914f8f3 | Apache-2.0 (model card tag) | |
+| ResembleAI/chatterbox (TTS weights, multilingual files) | 5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18 | MIT (model card tag) | |
 | chatterbox-tts (TTS server, GPU box) | 0.1.7 | MIT (package metadata) | |
-| torch, transformers, huggingface_hub (pulled by chatterbox-tts 0.1.7: torch==2.6.0, transformers==5.2.0) | as pinned by chatterbox-tts; record resolved versions after first GPU install | verify | |
-| openbmb/VoxCPM2 (fallback TTS, not wired yet) | 32279effe8c1 | Apache-2.0 (model card tag) | |
+| torch, transformers, huggingface_hub (pulled by chatterbox-tts 0.1.7) | torch 2.6.0, transformers 5.2.0, huggingface_hub 1.33.0 (infra/constraints/tts.txt) | verify | |
+| openbmb/VoxCPM2 (fallback TTS voice server, port 8021) | 32279effe8c19989596f05d353d1447f51d9e915 | Apache-2.0 (model card tag) | |
+| voxcpm (fallback TTS server, GPU box) | 2.0.3 | Apache-2.0 (package metadata) | |
+| torch, transformers, huggingface_hub (pulled by voxcpm 2.0.3) | torch 2.15.0, transformers 5.21.0, huggingface_hub 2.3.0 (infra/constraints/tts-fallback.txt) | verify | |
+| huggingface_hub (TTS servers download weights by commit) | 1.33.0 (tts), 2.3.0 (tts-fallback) | Apache-2.0 (package classifier) | |
+| uv (dev tool: compiles the hashed locks) | 0.11.6 | MIT OR Apache-2.0 (package metadata) | |
+| Every transitive Python package | hashed locks: infra/constraints/{app,tts,tts-fallback}.txt | per package in infra/constraints/licenses.md (generated from PyPI metadata; flagged rows need a human) | |
+
+The images install only these hashed locks (`pip install --require-hashes --no-deps`), so what runs is what is listed.
+Regenerate after any requirements change: `uv pip compile <requirements> --python-platform x86_64-manylinux_2_28
+--python-version 3.13 --generate-hashes -o infra/constraints/<image>.txt` (app: add `-c` with the dev venv's
+`pip freeze` so the image matches what the tests ran), then `python infra/constraints/licenses.py`.

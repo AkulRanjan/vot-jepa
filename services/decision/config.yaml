@@ -6,6 +6,8 @@ decision:
   provider_timeout_ms: 220  # provider budget inside the service, leaves room for HTTP within timeout_ms
   act_threshold: 0.85
   confirm_threshold: 0.55
+  ignore_threshold: 0.70    # an unsure "ignore" is answered instead of dropped
+  delegate_threshold: 0.60  # an unsure "delegate" is answered by the Talker instead of System 2
   open:
     # Phase 1 reuses the Talker's vLLM server and model for decisions (docs/decisions/0002).
     base_url: http://localhost:8001/v1

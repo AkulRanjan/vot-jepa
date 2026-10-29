@@ -7,7 +7,7 @@ test:
 
 lint:
 	$(PY) -m ruff check .
-	$(PY) -m mypy services tests evals .claude/hooks
+	$(PY) -m mypy services tests evals .claude/hooks .githooks infra/constraints
 
 # Needs the model servers (make up on the GPU box). Fails, never skips, when they are down.
 test-integration:
@@ -17,4 +17,4 @@ eval-golden:
 	$(PY) -m evals.golden_eval
 
 up:
-	docker compose -f infra/docker-compose.yml up
+	docker compose --env-file .env -f infra/docker-compose.yml up

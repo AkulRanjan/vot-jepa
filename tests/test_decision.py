@@ -9,7 +9,8 @@ from services.decision.policy import route
 from services.decision.provider import Decision
 
 CONFIG = yaml.safe_load((Path(__file__).resolve().parents[1] / "services/decision/config.yaml").read_text())["decision"]
-CFG = SimpleNamespace(act_threshold=0.85, confirm_threshold=0.55, confirm_required_tools={"send_message"})
+CFG = SimpleNamespace(act_threshold=0.85, confirm_threshold=0.55, ignore_threshold=0.7, delegate_threshold=0.6,
+                      confirm_required_tools={"send_message"})
 
 
 def decision(**overrides: Any) -> Decision:
@@ -29,6 +30,9 @@ def decision(**overrides: Any) -> Decision:
         ({"tool_confidence": 0.2}, "clarify"),
         ({"needs_system2": True}, "delegate"),
         ({"action": "ignore", "needs_system2": True}, "ignore"),
+        ({"action": "ignore", "action_confidence": 0.5}, "act"),  # unsure ignore: answered, not dropped
+        ({"needs_system2": True, "action_confidence": 0.4}, "act"),  # unsure delegate: the Talker answers
+        ({"action": "ignore", "action_confidence": 0.5, "needs_system2": True}, "act"),
         ({"tool": "send_message", "tool_confidence": 0.99}, "confirm"),
         ({"tool": "send_message", "tool_confidence": 0.2}, "clarify"),
     ],
@@ -47,3 +51,4 @@ def test_vendor_model_is_pinned():
 
 def test_thresholds_are_ordered():
     assert 0 < CONFIG["confirm_threshold"] < CONFIG["act_threshold"] <= 1
+    assert 0 < CONFIG["ignore_threshold"] <= 1 and 0 < CONFIG["delegate_threshold"] <= 1

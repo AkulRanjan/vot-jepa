@@ -17,6 +17,8 @@ class DecisionConfig:
     provider_timeout_ms: int
     act_threshold: float
     confirm_threshold: float
+    ignore_threshold: float
+    delegate_threshold: float
     confirm_required_tools: frozenset[str]
     open: dict[str, Any]
     jev: dict[str, Any]

@@ -1,7 +1,7 @@
-# The Phase 1 dev box: Linux, NVIDIA Container Toolkit, two GPUs (0: Talker; 1: streaming ASR + TTS).
+# The dev box: Linux, NVIDIA Container Toolkit, two GPUs (0: Talker; 1: streaming ASR + both TTS voices).
 # Host networking, so every service reaches the others at the localhost URLs in the config files.
-#   docker compose -f infra/docker-compose.yml up        (make up)
-# Model revisions are the commits pinned in deps.lock.md.
+#   make up        (docker compose --env-file .env -f infra/docker-compose.yml up; copy .env.example to .env first)
+# Images are pinned by digest and model revisions by full commit; both are listed in deps.lock.md.
 
 x-gpu0: &gpu0
   deploy:
@@ -18,36 +18,42 @@ x-app: &app
   network_mode: host
   environment: {VA_VAR_DIR: /app/var}
   volumes: ["../var:/app/var"]
+x-vllm: &vllm
+  image: vllm/vllm-openai:v0.31.0@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3
+  network_mode: host
+  volumes: ["hf-cache:/root/.cache/huggingface"]
 
 services:
   asr:  # Voxtral Realtime behind vLLM's /v1/realtime WebSocket (flags from the model card)
-    <<: *gpu1
-    image: vllm/vllm-openai:v0.31.0
-    network_mode: host
+    <<: [*gpu1, *vllm]
     environment: {VLLM_DISABLE_COMPILE_CACHE: "1", HF_TOKEN: "${HF_TOKEN:-}"}
-    volumes: ["hf-cache:/root/.cache/huggingface"]
     # One generation per utterance at 80 ms per token: 4096 tokens covers about 5 minutes of continuous speech.
+    # GPU 1 also holds both TTS voices: lower this first if a TTS server runs out of memory.
     command: >-
-      mistralai/Voxtral-Mini-4B-Realtime-2602 --revision 2769294da956 --port 8000
+      mistralai/Voxtral-Mini-4B-Realtime-2602 --revision 2769294da9567371363522aac9bbcfdd19447add --port 8000
       --compilation-config '{"cudagraph_mode": "PIECEWISE"}' --max-model-len 4096 --gpu-memory-utilization 0.55
 
   talker:  # Voxtral Mini 3B: audio in, text and tool calls out; also answers the decision service in Phase 1
-    <<: *gpu0
-    image: vllm/vllm-openai:v0.31.0
-    network_mode: host
+    <<: [*gpu0, *vllm]
     environment: {HF_TOKEN: "${HF_TOKEN:-}"}
-    volumes: ["hf-cache:/root/.cache/huggingface"]
     command: >-
-      mistralai/Voxtral-Mini-3B-2507 --revision 3060fe34b35b --port 8001
+      mistralai/Voxtral-Mini-3B-2507 --revision 3060fe34b35ba5d44202ce9ff3c097642914f8f3 --port 8001
       --tokenizer-mode mistral --config-format mistral --load-format mistral
       --enable-auto-tool-choice --tool-call-parser mistral
 
-  tts:
+  tts:  # Chatterbox Multilingual
     <<: *gpu1
     build: {context: .., dockerfile: infra/Dockerfile, target: tts}
     network_mode: host
     volumes: ["hf-cache:/root/.cache/huggingface"]
     command: uvicorn --factory services.tts.server:create_app --host 127.0.0.1 --port 8020
+
+  tts-fallback:  # VoxCPM2: the voice a call switches to when Chatterbox fails
+    <<: *gpu1
+    build: {context: .., dockerfile: infra/Dockerfile, target: tts-fallback}
+    network_mode: host
+    volumes: ["hf-cache:/root/.cache/huggingface"]
+    command: uvicorn --factory services.tts.server:create_fallback_app --host 127.0.0.1 --port 8021
 
   decision:
     <<: *app
@@ -56,12 +62,13 @@ services:
 
   consent:
     <<: *app
+    environment: {VA_VAR_DIR: /app/var, VA_LEDGER_KEY: "${VA_LEDGER_KEY:?set VA_LEDGER_KEY in .env}"}
     command: uvicorn --factory services.consent.app:create_app --host 127.0.0.1 --port 8030
 
   gateway:
     <<: *app
     command: python -m services.gateway.bot -t webrtc --host 0.0.0.0 --port 7860
-    depends_on: [asr, talker, tts, decision, consent]
+    depends_on: [asr, talker, tts, tts-fallback, decision, consent]
 
 volumes:
   hf-cache:

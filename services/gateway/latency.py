@@ -31,7 +31,8 @@ class LatencyProbe(BaseObserver):
         if isinstance(f, VADUserStartedSpeakingFrame):
             self._t = {}
         elif isinstance(f, VADUserStoppedSpeakingFrame):
-            self._t = {"speech_end": t}  # the last pause before the turn ends is the end of speech
+            # The last pause before the turn ends is the end of speech; VAD reports it stop_secs late.
+            self._t = {"speech_end": t - f.stop_secs * 1000}
         elif isinstance(f, UserStoppedSpeakingFrame) and "speech_end" in self._t:
             self._t.setdefault("turn_end", t)
         elif isinstance(f, LLMTextFrame) and "turn_end" in self._t:
@@ -40,7 +41,7 @@ class LatencyProbe(BaseObserver):
             self._t["first_audio"] = t
             measured = stages(self._t)
             d = self._s.decision
-            if d is not None and d.done() and not d.cancelled():
-                measured["decision"] = d.result().latency_ms
+            if d is not None and d.done() and not d.cancelled() and d.exception() is None:
+                measured["decision"] = d.result().latency_ms  # gateway round trip (processors.timed_decision)
             self.turns.append(measured)
-            await self._s.emit("turn.latency", latency_ms=measured)
+            self._s.emit_soon("turn.latency", latency_ms=measured)

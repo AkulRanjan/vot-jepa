@@ -1,0 +1,8 @@
+# Fallback TTS server (VoxCPM2, GPU box), its own image, so its torch/transformers never disturb Chatterbox's pins.
+# Full hashed lock: infra/constraints/tts-fallback.txt. Every line is also in deps.lock.md.
+voxcpm==2.0.3
+fastapi==0.162.0
+uvicorn==0.54.0
+PyYAML==6.0.3
+numpy==2.5.4
+huggingface_hub==2.3.0

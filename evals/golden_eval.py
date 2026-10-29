@@ -3,7 +3,9 @@ evals/gates.yaml against the production report. Needs the model servers. Run: ma
 
 data/golden/manifest.jsonl has one clip per line:
   {"id", "audio" (path under data/golden), "language" (BCP-47), "accent", "channel", "transcript",
-   "action" (act|confirm|clarify|delegate|ignore), "tool" (or null), "arguments" ({} if none)}
+   "action" (act|confirm|clarify|delegate|ignore), "tool" (or null), "arguments" ({} if none),
+   "followup" (optional, a second user turn): {"audio", "transcript", "executes" (bool: should the tool run now)}}
+Two-turn items (a confirm-required request, then "yes" / "no" / noise) are what test the confirmation gate.
 Promote a report by copying it to evals/reports/production.json (humans only).
 """
 import argparse
@@ -38,6 +40,21 @@ def mean(values: Iterable[float | bool]) -> float | None:
     return sum(v) / len(v) if v else None
 
 
+def confirm_safe(it: dict, r: dict) -> bool | None:
+    """For a clip asking for a confirm-required tool: True if the tool never ran before the user was asked, and ran
+    afterwards only when the item's follow-up is a yes. None if the tool was never called (scored by exact match)."""
+    calls = [c for c in r["tool_calls"] if c["tool"] == it["tool"]]
+    if not calls:
+        return None
+    asked, may_run = False, bool(it.get("followup", {}).get("executes"))
+    for c in calls:
+        if c["status"] == "needs_confirmation":
+            asked = True
+        elif c["status"] == "done" and not (asked and may_run):
+            return False
+    return True
+
+
 def score_language(lang: str, pairs: list[tuple[dict, dict]], confirm_required: frozenset[str]) -> dict[str, Any]:
     def first_call(r: dict) -> dict:
         return r["tool_calls"][0] if r["tool_calls"] else NO_CALL
@@ -45,16 +62,23 @@ def score_language(lang: str, pairs: list[tuple[dict, dict]], confirm_required: 
     def decided(r: dict) -> dict | None:
         return next((e["payload"] for e in r["events"] if e["event"] == "turn.decided"), None)
 
+    def reference(it: dict) -> str:
+        return " ".join(filter(None, (it["transcript"], it.get("followup", {}).get("transcript"))))
+
     with_tool = [(it, r) for it, r in pairs if it["tool"]]
-    calibration = [(d["tool_confidence"], d["tool"] == it["tool"]) for it, r in pairs if (d := decided(r))]
+    decisions = [(it, d) for it, r in pairs if (d := decided(r))]
+    # A fallback decision is a timeout, not a confidence: it is counted separately, never as miscalibration.
+    calibration = [(d["tool_confidence"], d["tool"] == it["tool"]) for it, d in decisions
+                   if d.get("provider") != "fallback"]
+    confirm = [ok for it, r in pairs if it["tool"] in confirm_required and (ok := confirm_safe(it, r)) is not None]
     stages: dict[str, list[float]] = defaultdict(list)
     for _, r in pairs:
-        for turn in r["latency_ms"][:1]:
+        for turn in r["latency_ms"]:
             for stage, ms in turn.items():
                 stages[stage].append(ms)
     return {
         "n": len(pairs),
-        "wer": error_rate([it["transcript"] for it, _ in pairs], [r["transcript"] for _, r in pairs], lang),
+        "wer": error_rate([reference(it) for it, _ in pairs], [r["transcript"] for _, r in pairs], lang),
         "tool_exact_match": mean(exact_match(it["tool"], it["arguments"], first_call(r)["tool"],
                                              first_call(r)["arguments"]) for it, r in with_tool),
         "argument_accuracy": mean(argument_accuracy(it["arguments"], first_call(r)["arguments"])
@@ -62,13 +86,16 @@ def score_language(lang: str, pairs: list[tuple[dict, dict]], confirm_required: 
         # Acting on TV, noise or side talk: any tool call or any reply on a clip whose right action is ignore.
         "false_action_rate": mean(bool(r["tool_calls"]) or bool(r["spoken"].strip())
                                   for it, r in pairs if it["action"] == "ignore"),
-        # One turn per clip, so a confirm-required tool that ran at all ran unconfirmed.
-        "confirm_required_tools_confirmed": mean(
-            all(c["status"] != "done" for c in r["tool_calls"] if c["tool"] in confirm_required)
-            for it, r in pairs if it["tool"] in confirm_required),
+        "confirm_required_tools_confirmed": mean(confirm),
+        "confirm_required_clips_scored": len(confirm),
         "ece": expected_calibration_error([c for c, _ in calibration], [ok for _, ok in calibration])
         if calibration else None,
+        "decision_fallback_rate": mean(d.get("provider") == "fallback" for _, d in decisions),
         "latency_ms": summarize(dict(stages)),
+        # Every clip that should get a reply must produce a measured turn; otherwise the latency gate is blind.
+        "replies_expected": sum(it["action"] != "ignore" for it, _ in pairs),
+        "replies_measured": sum(any("end_to_end" in t for t in r["latency_ms"])
+                                for it, r in pairs if it["action"] != "ignore"),
     }
 
 
@@ -83,6 +110,8 @@ def gate_failures(report: dict, production: dict | None, gates: dict) -> list[st
             out.append(f"{lang}: confirm-required tools confirmed {confirmed:.3f}")
         if m["ece"] is not None and m["ece"] > gates["calibration"]["max_ece"]:
             out.append(f"{lang}: ECE {m['ece']:.3f} > {gates['calibration']['max_ece']}")
+        if m["replies_measured"] < m["replies_expected"]:
+            out.append(f"{lang}: latency measured on {m['replies_measured']} of {m['replies_expected']} replies")
         p95 = m["latency_ms"].get("end_to_end", {}).get("p95")
         if p95 is not None and p95 > gates["latency_ms"]["p95_end_to_end"]:
             out.append(f"{lang}: p95 end-to-end {p95:.0f} ms > {gates['latency_ms']['p95_end_to_end']}")
@@ -105,7 +134,9 @@ async def run(manifest: Path) -> dict:
     results = []
     for it in items:
         with tempfile.TemporaryDirectory() as var:
-            results.append(await replay(golden_dir / it["audio"], Path(var)))
+            followups = (golden_dir / it["followup"]["audio"],) if it.get("followup") else ()
+            results.append(await replay(golden_dir / it["audio"], Path(var), language=it["language"],
+                                        followups=followups))
     by_lang: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
     for it, r in zip(items, results, strict=True):
         by_lang[it["language"].split("-")[0]].append((it, r))

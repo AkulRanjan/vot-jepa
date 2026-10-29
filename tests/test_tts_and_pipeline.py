@@ -33,10 +33,19 @@ def test_gateway_pipeline_builds_with_pinned_pipecat(tmp_path):
         assert session.consent is None  # client-supplied ids are ignored until auth exists
         async with aiohttp.ClientSession() as http:
             decider = HttpDecisionProvider("http://127.0.0.1:9")
-            p = bot.build_pipeline(session, FrameProcessor(), FrameProcessor(), decider=decider, http=http)
+            p = bot.build_pipeline(session, FrameProcessor(), FrameProcessor(), decider=decider, http=http,
+                                   detectors=await bot.turn_detectors(), recording_notice=True)
             await decider.aclose()
             return p
 
     pipeline = asyncio.run(build())
     assert isinstance(pipeline, Pipeline)
     assert bot.pipeline_params().audio_in_sample_rate == bot.pipeline_params().audio_out_sample_rate == 16_000
+
+
+def test_fallback_tts_server_serves_only_its_verified_languages():
+    from services.tts.server import create_fallback_app
+
+    api = TestClient(create_fallback_app(synth=fake_synth))
+    assert api.post("/tts", json={"text": "Hola", "language": "es-US"}).status_code == 200
+    assert api.post("/tts", json={"text": "Salut", "language": "fr-FR"}).status_code == 422  # French unverified

@@ -30,3 +30,18 @@ def test_spoken_request_becomes_a_send_message_call_that_waits_for_confirmation(
     latency = result["latency_ms"][0]
     assert {"turn_end", "end_to_end", "decision"} <= latency.keys()
     print("per-stage latency (ms):", latency)
+
+
+@pytest.mark.parametrize("answer, runs", [("yes_en.wav", True), ("no_en.wav", False)])
+def test_send_message_runs_only_after_a_spoken_yes(tmp_path, answer, runs):
+    result = asyncio.run(replay(AUDIO / "send_message_en.wav", tmp_path, language="en-US",
+                                followups=(AUDIO / answer,)))
+    statuses = [c["status"] for c in result["tool_calls"] if c["tool"] == "send_message"]
+    assert statuses and statuses[0] == "needs_confirmation", result["tool_calls"]
+    assert ("done" in statuses) is runs, f"statuses {statuses}; Talker said: {result['spoken']!r}"
+
+
+def test_spanish_call_is_answered_in_spanish(tmp_path):
+    """A Spanish call (here: the English clip, so the transcript is not checked) gets Spanish TTS and lines."""
+    result = asyncio.run(replay(AUDIO / "send_message_en.wav", tmp_path, language="es-US"))
+    assert result["spoken"] and all(e["language"] == "es-US" for e in result["events"])

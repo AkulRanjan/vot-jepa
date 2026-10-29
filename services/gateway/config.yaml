@@ -2,6 +2,11 @@
 gateway:
   sample_rate: 16000              # inside the gateway, in and out; transports/serializers resample once at the edge
   default_language: en-US         # until the language head exists (Phase 3)
+  # A call picks its language at start: "language" in the WebRTC /start body, or a TwiML <Stream> <Parameter>.
+  # Matched on the primary subtag (es-MX gets es-US). French ships behind this flag: add fr-FR to enable it.
+  languages: [en-US, es-US]
+  turn_stop_timeout_secs: 5.0     # fixed silence timeout that ends a turn if Smart Turn never does (playbook)
+  log_level: INFO                 # Pipecat logs transcripts and LLM contexts at DEBUG; never run calls below INFO
   tools: [send_message]           # tenant allow-list; each needs contracts/tools/<name>.json
   audio_preroll_secs: 0.5         # audio kept from before VAD fires, so the Talker hears the first word
   audio_max_turn_secs: 30
@@ -14,9 +19,36 @@ gateway:
     decision: http://localhost:8010
     consent: http://localhost:8030
     tts: http://localhost:8020
+    tts_fallback: http://localhost:8021   # VoxCPM2; the call switches to it when Chatterbox fails
   consent_timeout_ms: 500
   asr_connect_timeout_secs: 2
   asr_reconnect_secs: 5
+  asr_done_timeout_secs: 3.0      # a generation with no transcription.done by then counts as failed
+  # STT p99 from end of speech to final transcript. Smart Turn waits this long only when no finalized transcript
+  # arrives. Placeholder: measure on the GPU box (pipecat-ai/stt-benchmark) and set it here.
+  asr_ttfs_p99_secs: 0.6
+  tts_timeout_secs: 8.0           # one sentence, synthesis included
+  # A confirm-required tool runs on the next turn only if the transcript says yes and nothing like no.
+  # Matched on whole words, case-insensitive; a miss only means the Talker asks again.
+  # Quoted: YAML reads a bare yes or no as a boolean.
+  confirm_words:
+    en:
+      accept: ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "send it", "correct",
+               "right", "please do", "confirm"]
+      reject: ["no", "nope", "not", "don't", "dont", "wait", "stop", "cancel", "hold on", "change", "never mind",
+               "actually"]
+    es:
+      accept: ["sí", "si", "claro", "vale", "dale", "adelante", "envíalo", "envialo", "correcto", "de acuerdo",
+               "confirmo", "hazlo"]
+      reject: ["no", "espera", "cancela", "para", "cambia", "mejor no", "todavía", "todavia"]
+    fr:
+      accept: ["oui", "d'accord", "vas-y", "envoie", "ok", "confirme", "exact"]
+      reject: ["non", "attends", "annule", "pas", "arrête", "change"]
+  replay:                         # services/gateway/replay.py (integration tests, golden eval)
+    trailing_silence_secs: 2.0
+    quiet_secs: 4.0               # no new frames for this long after the clip: the pipeline is done
+    timeout_secs: 60.0
+    followup_gap_secs: 1.0        # silence between a clip and its follow-up turn
   recording_notice:
     en: This call is processed by an automated assistant and may be recorded.
     es: Esta llamada la atiende un asistente automático y puede ser grabada.
@@ -25,6 +57,14 @@ gateway:
     en: Sorry, I didn't catch that. Could you say it again?
     es: Perdona, no te he entendido. ¿Puedes repetirlo?
     fr: Pardon, je n'ai pas compris. Pouvez-vous répéter ?
+  talker_retry_line:               # Talker silent past talker/config.yaml stall_secs: say this, then retry once
+    en: One moment.
+    es: Un momento.
+    fr: Un instant.
+  talker_down_apology:
+    en: Sorry, I'm having trouble right now. Please try again in a moment.
+    es: Perdona, estoy teniendo problemas. Inténtalo de nuevo en un momento.
+    fr: Désolé, j'ai un problème. Réessayez dans un instant.
   filler:
     en: Give me a second, checking that.
     es: Dame un segundo, lo estoy revisando.

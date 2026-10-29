@@ -1,11 +1,13 @@
-"""WAV replay: plays a recording through the real gateway pipeline in real time and reports what happened.
+"""WAV replay: plays recordings through the real gateway pipeline in real time and reports what happened.
 Used by tests/integration and evals/golden_eval.py. Needs the model servers (infra/docker-compose.yml) running.
 
-    python -m services.gateway.replay path/to/clip.wav
+    python -m services.gateway.replay clip.wav [followup.wav ...] [--language es-US]
+
+Each extra WAV is a later user turn, played once the bot has gone quiet (e.g. "yes" after a confirmation question).
 """
+import argparse
 import asyncio
 import json
-import sys
 import time
 import wave
 from pathlib import Path
@@ -27,10 +29,20 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.workers.runner import WorkerRunner
 
 from services.decision.providers.http import HttpDecisionProvider
-from services.gateway.bot import CFG, RATE, build_pipeline, open_session, pipeline_params
+from services.gateway.bot import (
+    CFG,
+    RATE,
+    build_pipeline,
+    call_language,
+    open_session,
+    pipeline_params,
+    quiet_logs,
+    turn_detectors,
+)
 from services.gateway.latency import LatencyProbe
 
 FRAME_SECS = 0.02
+SETTINGS = CFG["replay"]
 
 
 def read_wav(path: Path) -> bytes:
@@ -58,15 +70,19 @@ class Recorder(BaseObserver):
             self.last_activity = time.monotonic()
 
 
-async def replay(wav: Path, var_dir: Path, *, trailing_silence_secs: float = 2.0, quiet_secs: float = 2.0,
-                 timeout_secs: float = 60.0) -> dict[str, Any]:
-    pcm = read_wav(wav)
-    session = await open_session({}, var_dir)
+async def replay(wav: Path, var_dir: Path, *, language: str | None = None,
+                 followups: tuple[Path, ...] = ()) -> dict[str, Any]:
+    clips = [read_wav(w) for w in (wav, *followups)]
+    if language is not None and call_language(language) is None:
+        raise ValueError(f"{wav}: language {language} is not enabled in services/gateway/config.yaml")
+    quiet_logs()
+    session, detectors = await asyncio.gather(open_session({"language": language}, var_dir), turn_detectors())
     recorder, probe = Recorder(), LatencyProbe(session)
     decider = HttpDecisionProvider(CFG["endpoints"]["decision"])
     step = int(RATE * FRAME_SECS) * 2
     async with aiohttp.ClientSession() as http:
-        pipeline = build_pipeline(session, IdentityFilter(), IdentityFilter(), decider=decider, http=http)
+        pipeline = build_pipeline(session, IdentityFilter(), IdentityFilter(), decider=decider, http=http,
+                                  detectors=detectors)
         worker = PipelineWorker(pipeline, params=pipeline_params(), observers=[probe, recorder],
                                 cancel_on_idle_timeout=False)
         started = asyncio.Event()
@@ -75,23 +91,35 @@ async def replay(wav: Path, var_dir: Path, *, trailing_silence_secs: float = 2.0
         async def on_started(worker, frame):
             started.set()
 
-        async def feed():
-            await asyncio.wait_for(started.wait(), 10)
-            deadline = time.monotonic() + timeout_secs
-            audio = pcm + b"\x00" * (int(RATE * trailing_silence_secs) * 2)
-            for i in range(0, len(audio), step):  # real time, so VAD and Smart Turn see what a live call gives them
+        async def play(audio: bytes):  # real time, so VAD and Smart Turn see what a live call gives them
+            for i in range(0, len(audio), step):
                 await worker.queue_frame(InputAudioRawFrame(audio[i:i + step], RATE, 1))
                 await asyncio.sleep(FRAME_SECS)
+
+        async def until_quiet(deadline: float):
             silence = b"\x00" * step
-            while time.monotonic() - recorder.last_activity < quiet_secs and time.monotonic() < deadline:
+            while time.monotonic() - recorder.last_activity < SETTINGS["quiet_secs"] and time.monotonic() < deadline:
                 await worker.queue_frame(InputAudioRawFrame(silence, RATE, 1))
                 await asyncio.sleep(FRAME_SECS)
+
+        def silence(secs: float) -> bytes:
+            return b"\x00" * (int(RATE * secs) * 2)
+
+        async def feed():
+            await asyncio.wait_for(started.wait(), 10)
+            deadline = time.monotonic() + SETTINGS["timeout_secs"]
+            for n, pcm in enumerate(clips):
+                lead = silence(SETTINGS["followup_gap_secs"]) if n else b""
+                await play(lead + pcm + silence(SETTINGS["trailing_silence_secs"]))
+                recorder.last_activity = time.monotonic()
+                await until_quiet(deadline)
             await worker.queue_frame(EndFrame())
 
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
         await asyncio.gather(runner.run(), feed())
     await decider.aclose()
+    await session.flush()
     return {
         "transcript": " ".join(recorder.transcripts),
         "spoken": " ".join(recorder.spoken),
@@ -102,4 +130,9 @@ async def replay(wav: Path, var_dir: Path, *, trailing_silence_secs: float = 2.0
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(replay(Path(sys.argv[1]), Path("var/replay"))), indent=2, default=str))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("wavs", nargs="+", type=Path)
+    ap.add_argument("--language")
+    a = ap.parse_args()
+    result = asyncio.run(replay(a.wavs[0], Path("var/replay"), language=a.language, followups=tuple(a.wavs[1:])))
+    print(json.dumps(result, indent=2, default=str))

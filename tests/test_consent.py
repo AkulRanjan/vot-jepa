@@ -11,7 +11,7 @@ PCM = b"\x00\x00" * 1600  # 100 ms of silence, 16 kHz mono int16
 
 @pytest.fixture
 def api(tmp_path):
-    return TestClient(create_app(tmp_path))
+    return TestClient(create_app(tmp_path, ledger_key="test-key"))
 
 
 def consent(api, **overrides):
@@ -57,7 +57,9 @@ def test_no_audio_persisted_without_train_audio(tmp_path):
     off = store.create("u-1", "CA", "v", "checkbox", record=True, train_text=True)
     assert audio.save(None, "s-1", "t-1", PCM, 16_000) is None
     assert audio.save(off, "s-1", "t-1", PCM, 16_000) is None
-    on = store.create("u-1", "CA", "v", "checkbox", train_audio=True)
+    no_record = store.create("u-1", "CA", "v", "checkbox", train_audio=True)
+    assert audio.save(no_record, "s-1", "t-1", PCM, 16_000) is None  # training consent alone is not consent to record
+    on = store.create("u-1", "CA", "v", "checkbox", record=True, train_audio=True)
     revoked = store.revoke(on.consent_id)
     assert audio.save(revoked, "s-1", "t-1", PCM, 16_000) is None
     assert not (tmp_path / "audio").exists()
@@ -65,7 +67,7 @@ def test_no_audio_persisted_without_train_audio(tmp_path):
 
 def test_audio_persisted_with_train_audio_at_16k_only(tmp_path):
     store, audio = ConsentStore(tmp_path / "c.sqlite"), AudioStore(tmp_path / "audio")
-    on = store.create("u-1", "CA", "v", "checkbox", train_audio=True)
+    on = store.create("u-1", "CA", "v", "checkbox", record=True, train_audio=True)
     path = audio.save(on, "s-1", "t-1", PCM, 16_000)
     assert path is not None and path.exists() and "u-1" not in str(path)
     with pytest.raises(AssertionError):
@@ -84,13 +86,13 @@ def test_event_store_validates_and_drops_text_without_train_text(tmp_path):
 
 
 def test_deletion_removes_audio_and_events_and_writes_ledger(tmp_path):
-    api = TestClient(create_app(tmp_path))
-    c = consent(api, train_audio=True, train_text=True)
+    api = TestClient(create_app(tmp_path, ledger_key="test-key"))
+    c = consent(api, record=True, train_audio=True, train_text=True)
     store = ConsentStore(tmp_path / "consent.sqlite")
     full = store.get(c["consent_id"])
     AudioStore(tmp_path / "user_audio").save(full, "s-1", "t-1", PCM, 16_000)
     EventStore(tmp_path / "events.sqlite").append(event(c["consent_id"], transcript_redacted="hi"), full)
-    other = store.create("u-2", "CA", "v", "checkbox", train_audio=True)
+    other = store.create("u-2", "CA", "v", "checkbox", record=True, train_audio=True)
     AudioStore(tmp_path / "user_audio").save(other, "s-2", "t-1", PCM, 16_000)
 
     entry = api.post("/users/u-1/deletion").json()
@@ -106,3 +108,16 @@ def test_deletion_removes_audio_and_events_and_writes_ledger(tmp_path):
 def test_purge_refuses_without_ttl(tmp_path):
     with pytest.raises(ValueError):
         AudioStore(tmp_path).purge_older_than(None)
+
+
+def test_ledger_hash_is_keyed_and_the_service_refuses_to_start_without_a_key(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.delenv("VA_LEDGER_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="VA_LEDGER_KEY"):
+        create_app(tmp_path)
+    api = TestClient(create_app(tmp_path, ledger_key="test-key"))
+    entry = api.post("/users/u-1/deletion").json()
+    assert entry["user_hash"] != hashlib.sha256(b"u-1").hexdigest()  # not reversible by hashing candidate ids
+    with pytest.raises(ValueError):
+        ConsentStore(tmp_path / "other.sqlite").record_deletion("u-1", [], 0, 0)

@@ -28,9 +28,12 @@ def out(c: Consent) -> dict:
     return {**asdict(c), "active": c.active}
 
 
-def create_app(var_dir: Path | None = None) -> FastAPI:
+def create_app(var_dir: Path | None = None, ledger_key: str | None = None) -> FastAPI:
     var = Path(var_dir or os.environ.get("VA_VAR_DIR", "var"))
-    consents = ConsentStore(var / "consent.sqlite")
+    key = ledger_key or os.environ.get("VA_LEDGER_KEY")
+    if not key:
+        raise RuntimeError("set VA_LEDGER_KEY (a secret, from the secrets manager) to hash user ids in the ledger")
+    consents = ConsentStore(var / "consent.sqlite", ledger_key=key.encode())
     audio, events = AudioStore(var / "user_audio"), EventStore(var / "events.sqlite")
     app = FastAPI(title="consent")
 
@@ -66,9 +69,9 @@ def create_app(var_dir: Path | None = None) -> FastAPI:
     def delete_user(user_id: str) -> dict:
         """Deletes the user's raw audio and events, revokes their consents and writes the ledger entry
         the monthly retrain uses to exclude them (every retrain starts from the base checkpoint)."""
+        consents.revoke_all(user_id)  # first, so a call starting now or still running records nothing new
         ids = consents.consent_ids_for(user_id)
         audio_files, n_events = audio.delete(ids), events.delete(ids)
-        consents.revoke_all(user_id)
         return consents.record_deletion(user_id, ids, audio_files, n_events)
 
     @app.get("/deletion-ledger")

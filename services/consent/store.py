@@ -3,6 +3,7 @@
 shortcut: one local SQLite file, fine for a single gateway box; move to Postgres before running more than one replica.
 """
 import hashlib
+import hmac
 import json
 import sqlite3
 import uuid
@@ -64,8 +65,8 @@ def _row(r: tuple) -> Consent:
 
 
 class ConsentStore:
-    def __init__(self, db_path: Path):
-        self.db_path = Path(db_path)
+    def __init__(self, db_path: Path, ledger_key: bytes | None = None):
+        self.db_path, self._ledger_key = Path(db_path), ledger_key
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.executescript(DDL)
@@ -111,9 +112,11 @@ class ConsentStore:
             db.execute("UPDATE consents SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now(), user_id))
 
     def record_deletion(self, user_id: str, consent_ids: list[str], audio_files: int, events: int) -> dict:
+        if not self._ledger_key:
+            raise ValueError("the deletion ledger needs a key: a plain hash of a phone or email id is reversible")
         entry = {
             "ledger_id": f"del-{uuid.uuid4().hex}",
-            "user_hash": hashlib.sha256(user_id.encode()).hexdigest(),
+            "user_hash": hmac.new(self._ledger_key, user_id.encode(), hashlib.sha256).hexdigest(),
             "consent_ids": consent_ids,
             "requested_at": now(),
             "audio_files_deleted": audio_files,

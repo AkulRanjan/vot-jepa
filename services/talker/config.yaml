@@ -3,9 +3,10 @@ talker:
   base_url: http://localhost:8001/v1
   model: mistralai/Voxtral-Mini-3B-2507
   temperature: 0.2
+  stall_secs: 2.0                 # no first token by then: the gateway says its retry line and retries once
   system_prompt: |-
     You are a voice assistant on a phone call. Your replies are spoken, so keep them to one or two short
-    sentences, with no lists or markdown. Reply in the language the user speaks.
+    sentences, with no lists or markdown. This call is in {language} (BCP-47); always reply in that language.
     Use a tool when the user asks for something a tool does. If a tool result says needs_confirmation,
     read the action back in one sentence and ask the user to confirm. If it says needs_clarification,
     ask one short question about what they meant. Never say you did something unless a tool result says done.
