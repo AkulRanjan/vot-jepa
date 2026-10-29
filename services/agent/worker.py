@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import socket
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from loguru import logger
 from services.agent.brains import build_brain
 from services.agent.bus import DelegateBus
 from services.agent.loop import Agent
+from services.agent.sandbox import DockerSandbox
 from services.agent.tools import Toolbox
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +27,19 @@ TASK = Draft202012Validator({"$defs": _SCHEMA["$defs"], "$ref": "#/$defs/Delegat
 RESULT = Draft202012Validator({"$defs": _SCHEMA["$defs"], "$ref": "#/$defs/DelegateResult"})
 
 
+def task_problem(task: dict[str, Any] | None) -> str | None:
+    """Why a queued entry cannot be run (it is acked and dropped: it would fail the same way every time)."""
+    if task is None:
+        return "not a task"
+    if errors := list(TASK.iter_errors(task)):
+        return f"{len(errors)} schema errors"
+    try:
+        datetime.fromisoformat(task["deadline"].replace("Z", "+00:00"))
+    except ValueError:
+        return "deadline is not a date"
+    return None
+
+
 class Worker:
     def __init__(self, bus: DelegateBus, agent: Agent, cfg: dict[str, Any] = CFG, consumer: str | None = None):
         self._bus, self._agent, self._cfg = bus, agent, cfg
@@ -32,48 +47,58 @@ class Worker:
         self._slots = asyncio.Semaphore(cfg["workers"])
         self._tasks: set[asyncio.Task] = set()
 
-    async def handle(self, message_id: str, task: dict[str, Any]) -> None:
+    async def handle(self, message_id: str, task: dict[str, Any] | None) -> None:
         try:
-            await self._handle(task)
+            if problem := task_problem(task):
+                logger.error(f"dropping queued entry {message_id}: {problem}")
+            else:
+                await self._handle(task)  # type: ignore[arg-type]
             await self._bus.done(message_id)
-        except Exception as e:  # left pending: another worker reclaims it, and publish() is idempotent
-            logger.error(f"task {task.get('task_id')}: {type(e).__name__}; it stays queued and is retried")
+        except Exception as e:  # left pending: a worker reclaims it, and publishing again is harmless
+            logger.error(f"entry {message_id}: {type(e).__name__}; it stays queued and is retried")
         finally:
             self._slots.release()
 
     async def _handle(self, task: dict[str, Any]) -> None:
-        if errors := sorted(e.message for e in TASK.iter_errors(task)):
-            logger.error(f"dropping an invalid delegate task {task.get('task_id')}: {len(errors)} errors")
-            return  # acked and dropped: it would fail the same way every time
         result = await self._agent.run(task)
         if not RESULT.is_valid(result):  # never retried for this: it would fail the same way
             result = self._agent.failure(task, "invalid result")
         outcome = await self._bus.publish(task, result)
         logger.info(f"task {task['task_id']}: result {outcome}")
-        if outcome == "spoken":
-            self._spawn(self._ensure_delivered(task, result))
-
-    async def _ensure_delivered(self, task: dict[str, Any], result: dict[str, Any]) -> None:
-        """A result left for a live call that ends (or whose gateway dies) before speaking it goes to the callback."""
-        every = self._cfg["bus"]["live_ttl_secs"]
-        for _ in range(int(self._cfg["bus"]["results_ttl_secs"] // every)):
-            await asyncio.sleep(every)
-            if await self._bus.delivered(task["task_id"]):
-                return
-            if not await self._bus.is_live(task["session_id"]):
-                await self._bus.callback(task["session_id"], result, task["callback_channel"])
-                return
 
     def _spawn(self, coro) -> None:
         t = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
-    async def run_forever(self, block_ms: int = 5000) -> None:
-        await self._bus.ensure_group()
+    async def _sweep_forever(self) -> None:
+        while True:
+            await asyncio.sleep(self._cfg["bus"]["sweep_secs"])
+            try:
+                if sent := await self._bus.sweep():
+                    logger.info(f"{sent} undelivered result(s) sent to the callback")
+            except Exception as e:
+                logger.warning(f"sweep: {type(e).__name__}")
+
+    async def run_forever(self) -> None:
+        """Never returns on a bus error: it backs off and tries again (Valkey restarts, idle timeouts)."""
+        backoff = self._cfg["bus"]["retry_backoff_secs"]
+        failures = 0
+        self._spawn(self._sweep_forever())
         while True:
             await self._slots.acquire()  # a free worker first; handle() gives it back
-            got = await self._bus.take(self._consumer, 1, block_ms)
+            try:
+                if failures:
+                    await self._bus.ensure_group()  # Valkey may have restarted empty
+                got = await self._bus.take(self._consumer, 1, self._cfg["bus"]["block_ms"])
+                failures = 0
+            except Exception as e:
+                self._slots.release()
+                wait = backoff[min(failures, len(backoff) - 1)]
+                failures += 1
+                logger.warning(f"bus unavailable ({type(e).__name__}); retrying in {wait} s")
+                await asyncio.sleep(wait)
+                continue
             if not got:
                 self._slots.release()
                 continue
@@ -82,8 +107,11 @@ class Worker:
 
 async def main() -> None:
     bus = DelegateBus.connect(os.environ.get("VA_BUS_URL"))
-    toolbox = Toolbox(CFG)
+    sandbox = DockerSandbox(CFG["sandbox"])
+    await sandbox.ensure_image()
+    toolbox = Toolbox(CFG, sandbox=sandbox)
     try:
+        await bus.ensure_group()
         await Worker(bus, Agent(CFG, build_brain(CFG["brain"]), toolbox)).run_forever()
     finally:
         await toolbox.aclose()

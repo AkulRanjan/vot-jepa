@@ -38,7 +38,7 @@ gateway:
       reject: ["no", "nope", "not", "don't", "dont", "wait", "stop", "cancel", "hold on", "change", "never mind",
                "actually"]
     es:
-      accept: ["sí", "si", "claro", "vale", "dale", "adelante", "envíalo", "envialo", "correcto", "de acuerdo",
+      accept: ["sí", "claro", "vale", "dale", "adelante", "envíalo", "envialo", "correcto", "de acuerdo",
                "confirmo", "hazlo"]
       reject: ["no", "espera", "cancela", "para", "cambia", "mejor no", "todavía", "todavia"]
     fr:
@@ -69,13 +69,20 @@ gateway:
     enabled: true
     submit_timeout_secs: 0.5      # queueing the task; the call never waits longer
     deadline_secs: 120            # the agent gives up after this and reports a failure
+    deadline_grace_secs: 15       # no result even then (no worker, a lost task): the gateway says it failed
     slow_notice_secs: 20          # no result by then: tell the caller it is still coming
+    quiet_secs: 1.5               # a result is spoken only after this much quiet (a reply may be on its way)
+    speak_timeout_secs: 10        # the bot never started saying a result (TTS trouble): try once more
     poll_ms: 500
   system2_lines:
-    slow:
-      en: This is taking a little longer. I'll tell you as soon as I have it.
-      es: Esto está tardando un poco más. Te lo digo en cuanto lo tenga.
-      fr: Ça prend un peu plus de temps. Je vous le dis dès que je l'ai.
+    slow:  # playbook: tell the user it is queued and will come back; it does, in the call or by callback
+      en: This is taking a little longer. I'll get back to you with it, even if we've hung up by then.
+      es: Esto está tardando un poco más. Te lo haré llegar, aunque ya hayamos colgado.
+      fr: Ça prend un peu plus de temps. Je vous le transmets, même si nous avons raccroché.
+    failed:
+      en: Sorry, I couldn't finish that. Please try again later.
+      es: Perdona, no he podido terminarlo. Inténtalo de nuevo más tarde.
+      fr: Désolé, je n'ai pas pu terminer. Réessayez plus tard.
     unavailable:
       en: Sorry, I can't look into that right now. Please try again later.
       es: Perdona, ahora no puedo revisarlo. Inténtalo más tarde.

@@ -42,8 +42,9 @@ def passes(item: dict[str, Any], result: dict[str, Any]) -> bool:
         return False
     expect = item["expect"]
     field = expect.get("result_field")
+    # What the caller hears, plus the answer itself: never the code or the sources, which can mention anything.
     text = str(result["result"].get(field, "")) if field else \
-        result["spoken_summary"] + " " + json.dumps(result["result"], ensure_ascii=False)
+        result["spoken_summary"] + " " + json.dumps(result["result"].get("answer", ""), ensure_ascii=False)
     if "number" in expect and not any(abs(n - expect["number"]) <= expect["tolerance"] for n in numbers(text)):
         return False
     return all(any(alt in plain(text) for alt in group) for group in expect.get("contains", []))
@@ -90,7 +91,7 @@ async def run(items: list[dict[str, Any]], brain_name: str | None = None, parall
     by_type = summarize(rows, "type")
     return {"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "brain": brain.name,
             "by_type": by_type, "by_language": summarize(rows, "language"), "tasks": rows,
-            "every_type_completes": all(v["completed"] > 0 for v in by_type.values())}
+            "every_type_completed_at_least_once": all(v["completed"] > 0 for v in by_type.values())}
 
 
 def main() -> int:
@@ -103,9 +104,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / f"system2-{report['created'].replace(':', '')}.json"
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), "utf-8")
-    print(json.dumps({k: report[k] for k in ("brain", "by_type", "every_type_completes")}, indent=2))
+    print(json.dumps({k: report[k] for k in ("brain", "by_type", "every_type_completed_at_least_once")}, indent=2))
     print(f"report: {path}")
-    return 0 if report["every_type_completes"] else 1
+    return 0 if report["every_type_completed_at_least_once"] else 1
 
 
 if __name__ == "__main__":

@@ -1,10 +1,11 @@
 """The delegate bus and worker on fakeredis (unit tests; tests/integration/test_system2.py uses real Valkey)."""
 import asyncio
 import json
+import random
 
 import fakeredis
 
-from services.agent.bus import CONFIG, DelegateBus
+from services.agent.bus import CALLBACK_OWNER, CONFIG, DelegateBus
 from services.agent.worker import Worker
 from tests.test_agent_loop import task
 
@@ -43,44 +44,101 @@ def test_a_task_left_by_a_dead_worker_is_reclaimed():
         await b.take("dead-worker", 1, 10)
         return await b.take("w2", 1, 10)
 
-    assert [t["task_id"] for _, t in asyncio.run(go())] == ["d-1"]
+    assert [t["task_id"] for _, t in asyncio.run(go()) if t] == ["d-1"]
 
 
-def test_result_is_left_for_a_live_call_and_delivered_once():
+def test_a_malformed_entry_comes_back_as_none():
+    async def go():
+        b = bus()
+        await b.ensure_group()
+        await b._r.xadd(CONFIG["tasks_stream"], {"task": "not json"})
+        await b._r.xadd(CONFIG["tasks_stream"], {"other": "field"})
+        return [t for _, t in await b.take("w", 5, 10)]
+
+    assert asyncio.run(go()) == [None, None]
+
+
+def test_result_for_a_live_call_is_left_for_it_and_claimed_once():
     async def go():
         b = bus()
         await b.set_live("s-1")
         assert await b.publish(task(), result()) == "spoken"
-        assert await b.publish(task(), result()) == "duplicate"
-        [(_, got)] = await b.results("s-1", "0", None)
-        assert got == result()
-        return [await b.claim("d-1"), await b.claim("d-1")], await callbacks(b)
+        assert await b.publish(task(), result()) == "spoken"  # a re-run publishes again: harmless
+        got = [r for _, r in await b.results("s-1", "0", None)]
+        claims = [await b.claim("d-1", "gateway:s-1"), await b.claim("d-1", CALLBACK_OWNER)]
+        return got, claims, await callbacks(b), await b._r.zcard(CONFIG["awaiting_key"])
 
-    assert asyncio.run(go()) == ([True, False], [])
+    got, claims, sent, awaiting = asyncio.run(go())
+    assert got == [result(), result()] and claims == [True, False] and sent == [] and awaiting == 1
 
 
-def test_result_for_an_ended_call_goes_to_the_callback():
+def test_result_for_an_ended_call_is_called_back_once_however_often_it_is_published():
     async def go():
         b = bus()
         assert await b.publish(task(), result()) == "callback"
-        return await callbacks(b), await b.claim("d-1")
+        assert await b.publish(task(), result()) == "callback"
+        return await callbacks(b), await b.owner("d-1")
 
-    assert asyncio.run(go()) == ([result()], False)
+    assert asyncio.run(go()) == ([result()], CALLBACK_OWNER)
 
 
-def test_hang_up_race_delivers_exactly_once():
-    """The agent sees the call live, the gateway hangs up and drains, the agent re-checks: one callback."""
+def test_sweep_calls_back_what_an_ended_call_never_spoke():
     async def go():
-        b = bus()
+        b = bus(live_ttl_secs=0.05)
+        for t in ("unspoken", "spoken", "held"):
+            await b.set_live(f"s-{t}")
+            await b.publish(task(task_id=f"d-{t}", session_id=f"s-{t}"), result(f"d-{t}"))
+        await b.mark_spoken("d-spoken")
+        await b.claim("d-held", "gateway:s-held")  # the gateway claimed it, then died before saying it
+        await asyncio.sleep(0.1)  # every live key lapses: the calls are over
+        sent = await b.sweep()
+        return sent, [r["task_id"] for r in await callbacks(b)], await b._r.zcard(CONFIG["awaiting_key"])
+
+    sent, called_back, left = asyncio.run(go())
+    assert sent == 2 and sorted(called_back) == ["d-held", "d-unspoken"] and left == 0
+
+
+def test_sweep_leaves_results_for_calls_still_live():
+    async def go():
+        b = bus(live_ttl_secs=0.05)
         await b.set_live("s-1")
-        assert await b.publish(task(), result()) == "spoken"
-        await b.clear_live("s-1")  # gateway: not live first, then drain
-        for _, r in await b.results("s-1", "0", None):
-            await b.callback("s-1", r, "push")
-        await b.callback("s-1", result(), "push")  # the agent's late check
+        await b.publish(task(), result())
+        await asyncio.sleep(0.1)
+        await b.set_live("s-1")  # the gateway refreshed it
+        return await b.sweep(), await b._r.zcard(CONFIG["awaiting_key"])
+
+    assert asyncio.run(go()) == (0, 1)
+
+
+def test_hang_up_race_delivers_exactly_once_under_any_interleaving():
+    """The agent publishes, the gateway hangs up and drains, and a worker sweeps, in random order and timing: one
+    callback per result, never zero, never two."""
+    async def one(seed: int) -> list[dict]:
+        rng = random.Random(seed)
+        b = bus(live_ttl_secs=0.01)
+        await b.set_live("s-1")
+
+        async def agent():
+            await asyncio.sleep(rng.random() * 0.01)
+            await b.publish(task(), result())
+
+        async def gateway():
+            await asyncio.sleep(rng.random() * 0.01)
+            await b.clear_live("s-1")
+            for _, r in await b.results("s-1", "0", None):
+                await b.callback("s-1", r, "push", owner="gateway:s-1")
+
+        async def sweeper():
+            await asyncio.sleep(rng.random() * 0.02)
+            await b.sweep()
+
+        await asyncio.gather(agent(), gateway(), sweeper())
+        await asyncio.sleep(0.02)
+        await b.sweep()  # a later sweep catches anything the race left
         return await callbacks(b)
 
-    assert asyncio.run(go()) == [result()]
+    for seed in range(40):
+        assert asyncio.run(one(seed)) == [result()], seed
 
 
 class FixedAgent:
@@ -95,16 +153,22 @@ class FixedAgent:
         return {"task_id": t["task_id"], "status": "failed", "spoken_summary": "Sorry.", "result": {"error": why}}
 
 
-def test_worker_runs_publishes_and_acks():
+async def handle_all(w: Worker, b: DelegateBus) -> None:
+    for mid, t in await b.take("w", 10, 10):
+        await w._slots.acquire()
+        await w.handle(mid, t)
+
+
+def test_worker_runs_publishes_acks_and_drops_entries_it_cannot_run():
     async def go():
         b = bus()
         await b.ensure_group()
         await b.submit(task())
         await b.submit({"task_id": "bad"})  # invalid: dropped, never retried
+        await b.submit(task(task_id="d-2", deadline="2026-02-30T00:00:00Z"))  # matches the pattern, not a date
+        await b._r.xadd(CONFIG["tasks_stream"], {"task": "garbage"})
         w = Worker(b, FixedAgent(result()))  # type: ignore[arg-type]
-        for mid, t in await b.take("w", 5, 10):
-            await w._slots.acquire()
-            await w.handle(mid, t)
+        await handle_all(w, b)
         return await callbacks(b), await b._r.xlen(CONFIG["tasks_stream"]), w
 
     sent, left, w = asyncio.run(go())
@@ -116,24 +180,38 @@ def test_worker_replaces_an_invalid_result_with_a_failure():
         b = bus()
         await b.ensure_group()
         await b.submit(task())
-        w = Worker(b, FixedAgent({"task_id": "d-1", "status": "maybe"}))  # type: ignore[arg-type]
-        [(mid, t)] = await b.take("w", 1, 10)
-        await w._slots.acquire()
-        await w.handle(mid, t)
+        await handle_all(Worker(b, FixedAgent({"task_id": "d-1", "status": "maybe"})), b)  # type: ignore[arg-type]
         return await callbacks(b)
 
     assert [r["status"] for r in asyncio.run(go())] == ["failed"]
 
 
-def test_result_left_for_a_call_that_then_ends_is_called_back():
-    async def go():
-        b = bus(live_ttl_secs=0.05, results_ttl_secs=1)
-        await b.set_live("s-1")
-        w = Worker(b, FixedAgent(result()), cfg={"workers": 1, "bus": {**CONFIG, "live_ttl_secs": 0.05,
-                                                                       "results_ttl_secs": 1}})  # type: ignore[arg-type]
-        assert await b.publish(task(), result()) == "spoken"
-        await b.clear_live("s-1")  # the gateway died without draining
-        await w._ensure_delivered(task(), result())
-        return await callbacks(b)
+def test_worker_survives_bus_errors():
+    class Flaky:
+        def __init__(self):
+            self.calls = 0
 
-    assert asyncio.run(go()) == [result()]
+        async def take(self, consumer, count, block_ms):
+            self.calls += 1
+            if self.calls <= 2:
+                raise ConnectionError("valkey restarting")
+            await asyncio.sleep(0.01)
+            return []
+
+        async def ensure_group(self):
+            pass
+
+        async def sweep(self):
+            return 0
+
+    async def go():
+        flaky = Flaky()
+        cfg = {"workers": 1, "bus": {**CONFIG, "retry_backoff_secs": [0.01], "block_ms": 10, "sweep_secs": 60}}
+        w = Worker(flaky, FixedAgent(result()), cfg=cfg)  # type: ignore[arg-type]
+        try:
+            await asyncio.wait_for(w.run_forever(), 0.3)
+        except TimeoutError:
+            pass
+        return flaky.calls
+
+    assert asyncio.run(go()) > 3  # kept reading after two failures

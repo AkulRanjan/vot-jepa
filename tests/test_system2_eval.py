@@ -15,6 +15,8 @@ def test_checks():
     assert not passes(mortgage, {**ok(answer=1798.65), "status": "failed"})
     author = {"expect": {"contains": [["garcia marquez"]]}}
     assert passes(author, ok("It was Gabriel García Márquez."))
+    weekday = {"expect": {"contains": [["lunes", "monday"]]}}
+    assert not passes(weekday, ok("Será martes.", answer="martes", code="names = ['lunes', 'martes']"))
     draft = {"expect": {"contains": [["mark"], ["sink"]], "result_field": "text"}}
     assert passes(draft, ok("I wrote it.", text="Hi Mark, the sink leaks."))
     assert not passes(draft, ok("Hi Mark, the sink leaks.", text="Hi Mark."))  # the draft itself must say it

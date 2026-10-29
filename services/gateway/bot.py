@@ -67,7 +67,7 @@ def quiet_logs() -> None:
     """Pipecat logs transcripts, contexts and TTS text at DEBUG and its runner enables DEBUG; user text must never
     reach logs (CLAUDE.md), so every call runs at the configured level, with the known text-bearing lines redacted."""
     logger.remove()
-    logger.add(sys.stderr, level=CFG["log_level"], filter=redact)
+    logger.add(sys.stderr, level=CFG["log_level"], filter=redact, backtrace=False, diagnose=False)  # no locals
 
 
 def call_language(requested: object) -> str | None:
@@ -216,8 +216,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         @transport.event_handler("on_client_connected")
         async def on_client_connected(transport, client):
             session.emit_soon("session.started")
-            # Several states require all-party notice before a call is recorded.
-            await worker.queue_frames([TTSSpeakFrame(line(CFG["recording_notice"], session))])
+            # Several states require all-party notice before a call is recorded. Uninterruptible: Pipecat releases
+            # the user mute on an error before the bot speaks (e.g. ASR down at call start), so it must be heard
+            # in full anyway.
+            notice = TTSSpeakFrame(line(CFG["recording_notice"], session))
+            notice.interruptible = False
+            await worker.queue_frames([notice])
 
         @transport.event_handler("on_client_disconnected")
         async def on_client_disconnected(transport, client):

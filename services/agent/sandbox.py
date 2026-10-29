@@ -6,6 +6,7 @@ needs nothing else: no network, a read-only root filesystem, an unprivileged use
 arrives on stdin, so no host file is shared.
 """
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -25,12 +26,13 @@ class Sandbox(Protocol):
 
 def docker_args(cfg: dict[str, Any], name: str) -> list[str]:
     return [
-        "docker", "run", "--rm", "-i", "--name", name,
-        "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+        "docker", "run", "--rm", "-i", "--name", name, "--pull", "never",  # pulled once at start (ensure_image)
+        "--network", "none", "--read-only", "--tmpfs", f"/tmp:rw,nosuid,nodev,size={cfg['tmpfs_size']}",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", str(cfg["pids_limit"]), "--memory", cfg["memory"], "--memory-swap", cfg["memory"],
-        "--cpus", str(cfg["cpus"]), "--user", "65534:65534", "--env", "HOME=/tmp",
-        cfg["image"], "python", "-I", "-",  # -I: no user site, no env vars, no cwd on sys.path
+        "--cpus", str(cfg["cpus"]), "--user", "65534:65534", "--env", "HOME=/tmp", cfg["image"],
+        # The limit holds inside the container even if this process dies; -I: no user site, env vars or cwd.
+        "timeout", "-s", "KILL", str(cfg["timeout_secs"]), "python", "-I", "-",
     ]
 
 
@@ -45,32 +47,57 @@ async def _read(stream: asyncio.StreamReader | None, limit: int) -> bytes:
     return bytes(kept)
 
 
+async def _docker(*args: str, wait_secs: float | None = None) -> int:
+    proc = await asyncio.create_subprocess_exec("docker", *args, stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    try:
+        return await asyncio.wait_for(proc.wait(), wait_secs)
+    except TimeoutError:
+        proc.kill()
+        return -1
+
+
 class DockerSandbox:
     def __init__(self, cfg: dict[str, Any]):
         self._cfg = cfg
 
+    async def ensure_image(self) -> None:
+        """Pulls the pinned image once, so no run waits on a download (runs use --pull never)."""
+        if await _docker("image", "inspect", self._cfg["image"]) != 0:
+            await _docker("pull", self._cfg["image"])
+
     async def run(self, code: str) -> RunResult:
         name = f"va-sandbox-{uuid.uuid4().hex[:12]}"
-        limit = self._cfg["output_max_bytes"]
+        cfg, limit = self._cfg, self._cfg["output_max_bytes"]
         proc = await asyncio.create_subprocess_exec(
-            *docker_args(self._cfg, name), stdin=asyncio.subprocess.PIPE,
+            *docker_args(cfg, name), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        assert proc.stdin is not None
-        proc.stdin.write(code.encode())
-        await proc.stdin.drain()
-        proc.stdin.close()
         out = asyncio.ensure_future(_read(proc.stdout, limit))
         err = asyncio.ensure_future(_read(proc.stderr, limit))
-        timed_out = False
+        started = time.monotonic()
         try:
-            await asyncio.wait_for(proc.wait(), self._cfg["timeout_secs"])
+            assert proc.stdin is not None
+            proc.stdin.write(code.encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), cfg["timeout_secs"] + cfg["start_grace_secs"])
         except TimeoutError:
-            timed_out = True
-            # Killing the CLI would leave the container running: kill the container by name.
-            killer = await asyncio.create_subprocess_exec("docker", "kill", name, stdout=asyncio.subprocess.DEVNULL,
-                                                          stderr=asyncio.subprocess.DEVNULL)
-            await killer.wait()
-            await proc.wait()
+            pass
+        finally:
+            if proc.returncode is None:
+                # Cancelled (task deadline, shutdown) or stuck: kill the container by name; killing the CLI alone
+                # would leave it running. Shielded, so a cancellation cannot skip the cleanup.
+                await asyncio.shield(self._kill(name, proc))
         stdout, stderr = await out, await err
+        timed_out = proc.returncode != 0 and time.monotonic() - started >= cfg["timeout_secs"]
         return RunResult(None if timed_out else proc.returncode, stdout.decode(errors="replace"),
                          stderr.decode(errors="replace"), timed_out)
+
+    async def _kill(self, name: str, proc: asyncio.subprocess.Process) -> None:
+        await _docker("kill", name, wait_secs=self._cfg["kill_wait_secs"])
+        if proc.returncode is None:
+            proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), self._cfg["kill_wait_secs"])
+        except TimeoutError:
+            pass

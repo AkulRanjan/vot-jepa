@@ -46,7 +46,8 @@ def test_unconfirmed_execution_and_acting_on_noise_are_caught():
 
 def report(**en):
     base = {"wer": 0.10, "tool_exact_match": 0.90, "false_action_rate": 0.0, "confirm_required_tools_confirmed": 1.0,
-            "ece": 0.03, "latency_ms": {"end_to_end": {"p95": 900.0}}, "replies_expected": 2, "replies_measured": 2}
+            "ece": 0.03, "latency_ms": {"end_to_end": {"p95": 900.0}}, "replies_expected": 2, "replies_measured": 2,
+            "confirm_required_clips": 1, "confirm_required_clips_scored": 1}
     return {"golden_in_training_overlap": 0, "languages": {"en": {**base, **en}}}
 
 
@@ -98,3 +99,10 @@ def test_training_overlap_finds_golden_hash(tmp_path):
     (tmp_path / "manifests" / "v1" / "train.jsonl").write_text("\n".join(map(json.dumps, rows)))
     items = [{"audio": "a.wav"}, {"audio": "b.wav"}]
     assert training_overlap(tmp_path / "golden", items, tmp_path / "manifests") == 1
+
+
+def test_confirmation_must_come_on_the_very_next_turn_and_must_be_scored():
+    late = result(calls=[call(), {**call(status="done"), "turn": 3}])
+    assert confirm_safe(followup(True), late) is False  # ran two turns after asking
+    assert any("untested" in f for f in gate_failures(report(confirm_required_clips_scored=0,
+                                                             confirm_required_tools_confirmed=None), None, GATES))

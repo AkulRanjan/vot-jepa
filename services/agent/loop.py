@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 import yaml
+from jsonschema import Draft202012Validator
 from loguru import logger
 
 from services.agent.brains import Brain, Reply, ToolCall, ToolResult, ToolSpec, Turn
@@ -85,6 +86,7 @@ class Agent:
         missing = {t for s in self._skills.values() for t in s.tools} - set(cfg["tools"])
         assert not missing, f"skills use tools outside the allow-list: {missing}"
         self._tools = loop_tools(self._skills) + toolbox.specs
+        self._validators = {t.name: Draft202012Validator(t.parameters) for t in self._tools}
 
     def failure(self, task: dict[str, Any], why: str, **result: Any) -> dict[str, Any]:
         lines = self._cfg["failure_lines"]
@@ -94,13 +96,13 @@ class Agent:
 
     async def run(self, task: dict[str, Any]) -> dict[str, Any]:
         """Never raises: every failure becomes a failed DelegateResult with a line the caller can hear."""
-        remaining = (datetime.fromisoformat(task["deadline"].replace("Z", "+00:00")) - datetime.now(UTC))
         t0 = time.monotonic()
         try:
+            remaining = datetime.fromisoformat(task["deadline"].replace("Z", "+00:00")) - datetime.now(UTC)
             result = await asyncio.wait_for(self._run(task), remaining.total_seconds())
         except TimeoutError:
             result = self.failure(task, "deadline")
-        except Exception as e:  # the brain's API failed after the SDK's retries, or a tool crashed
+        except Exception as e:  # the brain's API failed after the SDK's retries, or a bad deadline
             result = self.failure(task, type(e).__name__)
         logger.info(f"task {task['task_id']}: {result['status']} ({result['result'].get('task_type')}, "
                     f"{result['result'].get('steps')} steps, {time.monotonic() - t0:.1f} s)")  # never the goal text
@@ -134,9 +136,8 @@ class Agent:
         return self.failure(task, "step budget", task_type=skill.name if skill else None, steps=cfg["max_steps"])
 
     def _finish(self, task: dict[str, Any], call: ToolCall, skill: Skill | None, step: int) -> dict[str, Any] | None:
-        a = call.arguments or {}
-        if a.get("status") not in ("succeeded", "failed") or not isinstance(a.get("spoken_summary"), str) \
-                or not a["spoken_summary"].strip() or not isinstance(a.get("result"), dict):
+        a = call.arguments
+        if a is None or not self._validators["finish"].is_valid(a) or not a["spoken_summary"].strip():
             return None  # invalid: _execute reports why, and the brain tries again
         if a["status"] == "succeeded" and skill is None:
             return None
@@ -148,6 +149,10 @@ class Agent:
         args = call.arguments
         if args is None:
             return "arguments must be a JSON object", True
+        if call.name not in self._validators:
+            return f"unknown tool {call.name}", True
+        if errors := sorted(e.message for e in self._validators[call.name].iter_errors(args)):
+            return bounded(f"invalid arguments: {'; '.join(errors)}", 500), True
         if call.name == "choose_skill":
             name = args.get("name")
             if name not in self._skills:
@@ -157,8 +162,7 @@ class Agent:
         if call.name == "finish":
             if skill is None and args.get("status") == "succeeded":
                 return "choose a skill and do the task before finishing with succeeded", True
-            return ('finish needs status ("succeeded" or "failed"), a non-empty spoken_summary and a result '
-                    'object'), True
+            return "finish needs a non-empty spoken_summary", True
         if skill is None:
             return "call choose_skill first", True
         if call.name not in skill.tools:
@@ -167,7 +171,7 @@ class Agent:
             return await self._toolbox.handlers[call.name](args, task["language"]), False
         except ToolError as e:
             return str(e), True
-        except KeyError as e:
-            return f"missing argument {e}", True
         except httpx.HTTPError as e:  # after the toolbox's retries
             return f"{call.name}: service not reachable ({type(e).__name__}); try once more or finish", True
+        except Exception as e:  # one bad call costs a step, never the task
+            return f"{call.name} failed ({type(e).__name__})", True

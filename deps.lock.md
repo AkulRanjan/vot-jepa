@@ -53,6 +53,7 @@ Regenerate after any requirements change: `uv pip compile <requirements> --pytho
 | redis (redis-py, the bus client) | 8.1.0 | MIT (package metadata) | |
 | anthropic (Python SDK, hosted System 2 brain) | 2.3.0 | Apache-2.0 (package classifier) | |
 | fakeredis (dev: bus unit tests) | 2.40.0 | BSD-3-Clause (package metadata) | |
+| sortedcontainers (dev: pulled by fakeredis) | 2.4.0 | Apache-2.0 (package classifier) | |
 | Valkey (Docker image valkey/valkey, the bus) | 8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a | BSD-3-Clause (project license) | |
 | Docker CLI (static binary copied into the app image from docker:cli) | 29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca | Apache-2.0 (project license) | |
 | Anthropic API, model claude-opus-5-5 (hosted brain, default) | model id pinned in services/agent/config.yaml | Anthropic commercial terms; verify data retention before real user tasks | |

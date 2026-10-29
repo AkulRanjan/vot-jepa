@@ -64,6 +64,16 @@ voxcpm 2.0.3).
     (pykakasi GPL-3.0+ via chatterbox-tts, LGPL num2words and soxr, NVIDIA CUDA libraries, and three with no
     license metadata).
 
+## Amended after the second review (2026-10-29)
+- The recording notice is an uninterruptible frame. Pipecat releases the user mute on any error before the bot
+  speaks (an ASR connect error at call start, say), so the mute alone could not guarantee the notice is heard.
+- Logs: loguru runs with `diagnose=False, backtrace=False`, so an exception never prints local variables (which
+  can hold transcripts).
+- Spanish "si" is no longer an accept word: it also means "if".
+- Golden gate: confirm-required execution must land on the turn right after the question. A language that has
+  confirm-required clips but scored none fails, instead of skipping the hard gate.
+- TTS: sentences failing at the same time switch to the fallback voice once (the index could run past the end).
+
 ## Open
 - **A deletion that races an in-flight save.** A turn's save that read the consent just before a deletion may still
   write one file after the deletion has run. Closing that needs a lock shared by the consent service and the

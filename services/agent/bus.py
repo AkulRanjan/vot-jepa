@@ -1,14 +1,18 @@
 """The System 1 <-> System 2 bus (playbook connection map: a task queue, results back on the same bus), on
 Valkey streams. The gateway and the agent both use this module; key names and limits live in config.yaml.
 
-Exactly-once delivery without a coordinator:
-  - the agent publishes a result once (SET NX done:<task>) to the call's results stream;
-  - whoever delivers it first claims it (SET NX delivered:<task>): the gateway, by speaking it while the call is
-    live; or the callback path (phone callback / push) once the call has ended;
-  - the agent checks the call is still live *after* publishing, and the gateway marks it not live *before* it
-    drains what it has not spoken. So a result published around hang-up is always seen by one of the two.
+Delivery is at-least-once to the stream and exactly-once to the caller:
+  - the agent may publish a task's result more than once (a reclaimed task, a retry after a bus error); that is
+    harmless, because only one deliverer can claim a task (SET NX delivered:<task> = owner);
+  - the deliverer is the gateway holding the call (it speaks the result), or the callback path once the call has
+    ended. The owner is stored, so a gateway that claimed a result and then hung up can still hand it to the callback;
+  - the gateway marks a call not live *before* draining what it has not spoken, and the agent checks liveness
+    *after* publishing, so a result published around hang-up is always seen by one of the two;
+  - a result left for a live call is recorded in a sorted set that every worker sweeps, so it still reaches the
+    callback if the gateway dies or the worker restarts.
 """
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +20,7 @@ import yaml
 from redis.asyncio import Redis
 
 CONFIG = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text("utf-8"))["agent"]["bus"]
+CALLBACK_OWNER = "callback"
 
 
 class DelegateBus:
@@ -25,7 +30,9 @@ class DelegateBus:
 
     @classmethod
     def connect(cls, url: str | None = None, cfg: dict[str, Any] = CONFIG) -> "DelegateBus":
-        return cls(Redis.from_url(url or cfg["url"], decode_responses=True), cfg)
+        # redis-py's default socket timeout (5 s) would cut blocking reads short; ours stays above block_ms.
+        return cls(Redis.from_url(url or cfg["url"], decode_responses=True, socket_timeout=cfg["socket_timeout_secs"],
+                                  socket_connect_timeout=5, health_check_interval=30), cfg)
 
     async def aclose(self) -> None:
         await self._r.aclose()
@@ -43,15 +50,14 @@ class DelegateBus:
             if "BUSYGROUP" not in str(e):
                 raise
 
-    async def take(self, consumer: str, count: int, block_ms: int) -> list[tuple[str, dict[str, Any]]]:
-        """New tasks for this consumer, after any that a dead consumer left pending too long."""
+    async def take(self, consumer: str, count: int, block_ms: int) -> list[tuple[str, dict[str, Any] | None]]:
+        """Tasks for this consumer: first any a dead consumer left pending too long, then new ones. An entry that
+        is not a task comes back as None, for the worker to drop."""
         _, stale, _ = await self._r.xautoclaim(self._c["tasks_stream"], self._c["group"], consumer,
                                                min_idle_time=self._c["reclaim_idle_secs"] * 1000, count=count)
-        if stale:
-            return [(mid, json.loads(f["task"])) for mid, f in stale if f]
-        got = await self._r.xreadgroup(self._c["group"], consumer, {self._c["tasks_stream"]: ">"}, count=count,
-                                       block=block_ms)
-        return [(mid, json.loads(f["task"])) for _, entries in got for mid, f in entries]
+        entries = stale or [e for _, es in await self._r.xreadgroup(
+            self._c["group"], consumer, {self._c["tasks_stream"]: ">"}, count=count, block=block_ms) for e in es]
+        return [(mid, _parse(fields, "task")) for mid, fields in entries]
 
     async def done(self, message_id: str) -> None:
         """Ack and delete: the task's text (user speech) does not stay in the stream."""
@@ -61,13 +67,14 @@ class DelegateBus:
     # --- results (agent -> gateway, or callback) ---
 
     async def publish(self, task: dict[str, Any], result: dict[str, Any]) -> str:
-        """'spoken' (left for the live call), 'callback' (the call ended) or 'duplicate' (already published)."""
-        if not await self._r.set(self._c["done_prefix"] + task["task_id"], 1, nx=True, ex=self._c["key_ttl_secs"]):
-            return "duplicate"
+        """'spoken' (left for the live call) or 'callback' (the call has ended). Safe to repeat."""
         stream = self._c["results_prefix"] + task["session_id"]
         await self._r.xadd(stream, {"result": json.dumps(result)}, maxlen=self._c["stream_maxlen"])
         await self._r.expire(stream, self._c["results_ttl_secs"])
         if await self.is_live(task["session_id"]):
+            await self._r.zadd(self._c["awaiting_key"], {task["task_id"]: time.time()})
+            await self._r.hset(self._c["awaiting_key"] + ":data", task["task_id"], json.dumps(
+                {"session_id": task["session_id"], "channel": task["callback_channel"], "result": result}))
             return "spoken"
         await self.callback(task["session_id"], result, task["callback_channel"])
         return "callback"
@@ -75,24 +82,56 @@ class DelegateBus:
     async def results(self, session_id: str, after: str, block_ms: int | None) -> list[tuple[str, dict[str, Any]]]:
         """Results after stream id `after`; block_ms None returns at once."""
         got = await self._r.xread({self._c["results_prefix"] + session_id: after}, block=block_ms)
-        return [(mid, json.loads(f["result"])) for _, entries in got for mid, f in entries]
+        return [(mid, r) for _, entries in got for mid, f in entries if (r := _parse(f, "result")) is not None]
 
-    async def claim(self, task_id: str) -> bool:
+    async def claim(self, task_id: str, owner: str) -> bool:
         """True for exactly one deliverer of this task's result."""
-        return bool(await self._r.set(self._c["delivered_prefix"] + task_id, 1, nx=True, ex=self._c["key_ttl_secs"]))
+        return bool(await self._r.set(self._c["delivered_prefix"] + task_id, owner, nx=True,
+                                      ex=self._c["key_ttl_secs"]))
 
-    async def delivered(self, task_id: str) -> bool:
-        return bool(await self._r.exists(self._c["delivered_prefix"] + task_id))
+    async def owner(self, task_id: str) -> str | None:
+        return await self._r.get(self._c["delivered_prefix"] + task_id)
 
-    async def callback(self, session_id: str, result: dict[str, Any], channel: str) -> bool:
-        """Queues the result for a phone callback or push, if nobody delivered it yet.
+    async def mark_spoken(self, task_id: str) -> None:
+        await self._r.set(self._c["spoken_prefix"] + task_id, 1, ex=self._c["key_ttl_secs"])
+
+    async def spoken(self, task_id: str) -> bool:
+        return bool(await self._r.exists(self._c["spoken_prefix"] + task_id))
+
+    async def callback(self, session_id: str, result: dict[str, Any], channel: str, owner: str | None = None) -> bool:
+        """Queues the result for a phone callback or push, once, unless it was spoken or a live gateway is speaking
+        it. `owner`: the gateway that claimed it and could not finish saying it hands it over.
         shortcut: nothing consumes delegate:callbacks yet; wire Twilio outbound calls and push per channel."""
-        if not await self.claim(result["task_id"]):
+        task_id = result["task_id"]
+        if await self.spoken(task_id):
             return False
+        await self.claim(task_id, CALLBACK_OWNER)  # takes it if nobody had
+        if await self.owner(task_id) not in (CALLBACK_OWNER, owner):
+            return False
+        if not await self._r.set(self._c["called_back_prefix"] + task_id, 1, nx=True, ex=self._c["key_ttl_secs"]):
+            return False
+        oldest = int((time.time() - self._c["callbacks_ttl_secs"]) * 1000)
         await self._r.xadd(self._c["callbacks_stream"], {"session_id": session_id, "channel": channel,
-                                                         "result": json.dumps(result)},
-                           maxlen=self._c["stream_maxlen"])
+                                                         "result": json.dumps(result)}, minid=oldest)
         return True
+
+    async def sweep(self) -> int:
+        """Results left for a live call that is no longer live (the gateway died, or never drained) go to the
+        callback; delivered ones are forgotten. Returns how many went to the callback."""
+        sent = 0
+        due = await self._r.zrangebyscore(self._c["awaiting_key"], "-inf", time.time() - self._c["live_ttl_secs"])
+        for task_id in due:
+            data = await self._r.hget(self._c["awaiting_key"] + ":data", task_id)
+            entry = _parse({"e": data} if data else None, "e")
+            if entry is not None and not await self.spoken(task_id):
+                if await self.is_live(entry["session_id"]):
+                    continue  # still live and not spoken yet: check again next sweep
+                # The call ended unspoken (or its gateway died holding the claim): hand it to the callback.
+                sent += await self.callback(entry["session_id"], entry["result"], entry["channel"],
+                                            owner=await self.owner(task_id))
+            await self._r.zrem(self._c["awaiting_key"], task_id)
+            await self._r.hdel(self._c["awaiting_key"] + ":data", task_id)
+        return sent
 
     # --- call liveness (gateway) ---
 
@@ -104,3 +143,11 @@ class DelegateBus:
 
     async def is_live(self, session_id: str) -> bool:
         return bool(await self._r.exists(self._c["live_prefix"] + session_id))
+
+
+def _parse(fields: dict[str, str] | None, key: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads((fields or {})[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None

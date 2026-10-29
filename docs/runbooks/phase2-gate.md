@@ -25,8 +25,10 @@ export VA_BUS_URL=redis://127.0.0.1:6390/0     # 6390: this laptop's 6379 belong
 python -m pytest tests/integration/test_system2.py -m integration -s   # sandbox, Wikipedia, Valkey, real brain
 make eval-system2                                                       # success per task type -> evals/reports/
 ```
-`every_type_completes: true` in the eval output is the gate. The report also has the success rate, the
-right-skill rate, steps and seconds per type and language. Set the thresholds you want in `evals/gates.yaml`.
+`every_type_completed_at_least_once: true` in the eval output is the minimum gate. Read the success rate
+too: one success out of three tasks per type passes the minimum. The report also has the right-skill rate, steps
+and seconds per type and language. Put the thresholds you want in the human-owned gates file (ADR 0004 has a
+proposal).
 
 ## 4. In a live call (dev box)
 Ask, in English and in Spanish:

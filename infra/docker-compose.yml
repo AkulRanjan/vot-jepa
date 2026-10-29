@@ -15,11 +15,13 @@ x-gpu1: &gpu1
         devices: [{driver: nvidia, device_ids: ["1"], capabilities: [gpu]}]
 x-app: &app
   build: {context: .., dockerfile: infra/Dockerfile, target: app}
+  restart: unless-stopped
   network_mode: host
   environment: {VA_VAR_DIR: /app/var}
   volumes: ["../var:/app/var"]
 x-vllm: &vllm
   image: vllm/vllm-openai:v0.31.0@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3
+  restart: unless-stopped
   network_mode: host
   volumes: ["hf-cache:/root/.cache/huggingface"]
 
@@ -43,6 +45,7 @@ services:
 
   tts:  # Chatterbox Multilingual
     <<: *gpu1
+    restart: unless-stopped
     build: {context: .., dockerfile: infra/Dockerfile, target: tts}
     network_mode: host
     volumes: ["hf-cache:/root/.cache/huggingface"]
@@ -50,6 +53,7 @@ services:
 
   tts-fallback:  # VoxCPM2: the voice a call switches to when Chatterbox fails
     <<: *gpu1
+    restart: unless-stopped
     build: {context: .., dockerfile: infra/Dockerfile, target: tts-fallback}
     network_mode: host
     volumes: ["hf-cache:/root/.cache/huggingface"]
@@ -65,11 +69,14 @@ services:
     environment: {VA_VAR_DIR: /app/var, VA_LEDGER_KEY: "${VA_LEDGER_KEY:?set VA_LEDGER_KEY in .env}"}
     command: uvicorn --factory services.consent.app:create_app --host 127.0.0.1 --port 8030
 
-  valkey:  # the System 1 <-> System 2 bus (Redis protocol, BSD-3); localhost only, append-only for durability
+  valkey:  # the System 1 <-> System 2 bus (Redis protocol, BSD-3), localhost only
     image: valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
+    restart: unless-stopped
     network_mode: host
-    volumes: ["valkey-data:/data"]
-    command: valkey-server --bind 127.0.0.1 --port 6379 --appendonly yes --save ""
+    # No persistence: tasks and results are user text, and nothing of it should reach a disk. A restart loses
+    # queued tasks; the gateway's own deadline then tells the caller it failed (ADR 0004).
+    command: valkey-server --bind 127.0.0.1 --port 6379 --appendonly no --save ""
+    healthcheck: {test: ["CMD", "valkey-cli", "-p", "6379", "ping"], interval: 5s, timeout: 3s, retries: 10}
 
   agent:  # System 2: delegate tasks in, results out (docs/decisions/0004)
     <<: *app
@@ -78,7 +85,7 @@ services:
     # controls the host's Docker. Staging and production run sandboxes on an isolated pool (ADR 0004).
     volumes: ["../var:/app/var", "/var/run/docker.sock:/var/run/docker.sock"]
     command: python -m services.agent.worker
-    depends_on: [valkey]
+    depends_on: {valkey: {condition: service_healthy}}
 
   gateway:
     <<: *app
@@ -87,4 +94,3 @@ services:
 
 volumes:
   hf-cache:
-  valkey-data:

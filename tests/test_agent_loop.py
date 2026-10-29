@@ -86,10 +86,15 @@ def tool_results(brain) -> list[ToolResult]:
 @pytest.mark.parametrize("calls, error", [
     ([call("run_python", code="1")], "choose_skill first"),
     ([call("choose_skill", name="lookup"), call("run_python", code="1")], "not available in the lookup skill"),
-    ([call("choose_skill", name="astrology")], "unknown skill"),
+    ([call("choose_skill", name="astrology")], "is not one of"),
     ([call("finish", status="succeeded", spoken_summary="Done.", result={})], "choose a skill"),
     ([call("choose_skill", name="compute"), call("finish", status="succeeded", spoken_summary="", result={})],
-     "non-empty spoken_summary"),
+     "should be non-empty"),
+    ([call("choose_skill", name="compute"), call("finish", status="succeeded", spoken_summary="x" * 401,
+                                                 result={})], "is too long"),
+    ([call("choose_skill", name="compute"), call("run_python", code=12)], "is not of type 'string'"),
+    ([call("choose_skill", name="compute"), call("run_python", code="1", extra=True)], "Additional properties"),
+    ([call("summon")], "unknown tool"),
     ([ToolCall("c-x", "run_python", None)], "JSON object"),
 ])
 def test_disallowed_or_invalid_calls_come_back_as_errors(calls, error):
@@ -208,3 +213,23 @@ def test_results_and_tasks_match_the_contract():
     schema = json.loads(open("contracts/delegate.schema.json", encoding="utf-8").read())
     task_validator = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/DelegateTask"})
     assert task_validator.is_valid(task())
+
+
+def test_a_tool_that_crashes_costs_one_step_not_the_task():
+    class Broken(FakeSandbox):
+        async def run(self, code):
+            raise AttributeError("boom")
+
+    brain = Scripted(reply(call("choose_skill", name="compute")), reply(call("run_python", code="1")), reply(FINISH))
+    assert run(agent(brain, Broken()))["status"] == "succeeded"
+    assert any(r.is_error and "AttributeError" in r.content for r in tool_results(brain))
+
+
+def test_a_bad_deadline_is_a_failed_result_not_an_exception():
+    result = run(agent(Scripted(reply(FINISH))), task(deadline="2026-02-30T00:00:00Z"))
+    assert result["status"] == "failed" and RESULT.is_valid(result)
+
+
+def test_an_empty_reply_is_never_an_empty_assistant_turn():
+    assert AnthropicBrain.messages([Turn("assistant")]) == [
+        {"role": "assistant", "content": [{"type": "text", "text": "(no reply)"}]}]

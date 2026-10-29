@@ -14,6 +14,7 @@ import pytest
 
 from evals.system2_eval import TASKS, run
 from services.agent.brains import build_brain
+from services.agent.bus import CONFIG as BUS
 from services.agent.bus import DelegateBus
 from services.agent.loop import Agent
 from services.agent.sandbox import DockerSandbox
@@ -71,9 +72,22 @@ def test_wikipedia_tools():
     assert es
 
 
+def private_cfg() -> dict:
+    """Stream and key names of its own, so a test never takes, holds or acks a real caller's task."""
+    tag = f"it-{uuid.uuid4().hex[:8]}"
+    return {**BUS, **{k: f"{BUS[k]}{tag}:" if k.endswith("_prefix") else f"{BUS[k]}:{tag}"
+                      for k in ("tasks_stream", "callbacks_stream", "awaiting_key", "results_prefix", "live_prefix",
+                                "delivered_prefix", "spoken_prefix", "called_back_prefix")}}
+
+
+async def drop(b: DelegateBus, cfg: dict) -> None:
+    await b._r.delete(cfg["tasks_stream"], cfg["callbacks_stream"], cfg["awaiting_key"], cfg["awaiting_key"] + ":data")
+
+
 def test_bus_round_trip_over_valkey():
     async def go():
-        b = DelegateBus.connect(os.environ.get("VA_BUS_URL"))
+        cfg = private_cfg()
+        b = DelegateBus.connect(os.environ.get("VA_BUS_URL"), cfg)
         session = f"s-it-{uuid.uuid4().hex[:8]}"
         task = {"task_id": f"d-{uuid.uuid4().hex}", "session_id": session, "turn_id": "t-1", "goal": "x",
                 "slots": {}, "language": "en-US", "deadline": "2099-01-01T00:00:00Z", "callback_channel": "push"}
@@ -81,24 +95,55 @@ def test_bus_round_trip_over_valkey():
             await b.ensure_group()
             await b.set_live(session)
             await b.submit(task)
-            taken = []
-            for _ in range(20):  # other tasks may be queued on a shared box: find ours
-                taken += await b.take(f"it-{uuid.uuid4().hex[:6]}", 10, 200)
-                if any(t["task_id"] == task["task_id"] for _, t in taken):
-                    break
-            mid = next(m for m, t in taken if t["task_id"] == task["task_id"])
+            [(mid, taken)] = await b.take("it", 10, 500)
             result = {"task_id": task["task_id"], "status": "succeeded", "spoken_summary": "Done.", "result": {}}
             outcome = await b.publish(task, result)
             got = await b.results(session, "0", None)
             await b.done(mid)
-            claimed = await b.claim(task["task_id"])
+            claimed = await b.claim(task["task_id"], "gateway:it")
             await b.clear_live(session)
         finally:
+            await drop(b, cfg)
             await b.aclose()
-        return outcome, [r for _, r in got], claimed, result
+        return taken == task, outcome, [r for _, r in got], claimed, result
 
-    outcome, got, claimed, result = asyncio.run(go())
-    assert outcome == "spoken" and got == [result] and claimed
+    same, outcome, got, claimed, result = asyncio.run(go())
+    assert same and outcome == "spoken" and got == [result] and claimed
+
+
+def test_worker_survives_an_idle_queue():
+    """Regression: with redis-py's default 5 s socket timeout, an idle blocking read killed the worker."""
+    class NoAgent:
+        async def run(self, task):
+            raise AssertionError("no task expected")
+
+    async def go():
+        cfg = private_cfg()
+        b = DelegateBus.connect(os.environ.get("VA_BUS_URL"), cfg)
+        worker = Worker(b, NoAgent(), cfg={**CFG, "bus": cfg})  # type: ignore[arg-type]
+        try:
+            await b.ensure_group()
+            await asyncio.wait_for(worker.run_forever(), 12)
+        except TimeoutError:
+            return "alive"
+        finally:
+            await drop(b, cfg)
+            await b.aclose()
+        return "returned"
+
+    assert asyncio.run(go()) == "alive"
+
+
+def test_a_cancelled_run_leaves_no_container():
+    """The task deadline cancels run_python mid-run: the container must go with it."""
+    async def go():
+        try:
+            await asyncio.wait_for(sandbox().run("while True: pass"), 3)
+        except TimeoutError:
+            pass
+    asyncio.run(go())
+    left = subprocess.run(["docker", "ps", "-q", "--filter", "name=va-sandbox-"], capture_output=True, text=True)
+    assert left.stdout.strip() == "", "a sandbox container outlived its cancelled run"
 
 
 def test_every_task_type_completes_with_the_real_brain():
@@ -106,21 +151,23 @@ def test_every_task_type_completes_with_the_real_brain():
     items = [json.loads(line) for line in TASKS.read_text("utf-8").splitlines() if line.strip()]
     report = asyncio.run(run(items))
     print(json.dumps(report["by_type"], indent=2))
-    assert report["every_type_completes"], report["tasks"]
+    assert report["every_type_completed_at_least_once"], report["tasks"]
 
 
 def test_a_delegated_task_goes_through_the_bus_and_comes_back():
     """Gateway side of the bus -> worker with the real brain -> result for the live call."""
     async def go():
-        b = DelegateBus.connect(os.environ.get("VA_BUS_URL"))
+        cfg = private_cfg()
+        b = DelegateBus.connect(os.environ.get("VA_BUS_URL"), cfg)
         toolbox = Toolbox(CFG)
-        worker = Worker(b, Agent(CFG, build_brain(CFG["brain"]), toolbox), consumer=f"it-{uuid.uuid4().hex[:6]}")
+        worker = Worker(b, Agent(CFG, build_brain(CFG["brain"]), toolbox), cfg={**CFG, "bus": cfg})
         session = f"s-it-{uuid.uuid4().hex[:8]}"
         deadline = (datetime.now(UTC) + timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         task = {"task_id": f"d-{uuid.uuid4().hex}", "session_id": session, "turn_id": "t-1",
                 "goal": "What is 15 percent of 240?", "slots": {}, "language": "en-US", "deadline": deadline,
                 "callback_channel": "push"}
-        running = asyncio.create_task(worker.run_forever(block_ms=500))
+        await b.ensure_group()
+        running = asyncio.create_task(worker.run_forever())
         try:
             await b.set_live(session)
             await b.submit(task)
@@ -132,6 +179,7 @@ def test_a_delegated_task_goes_through_the_bus_and_comes_back():
         finally:
             running.cancel()
             await b.clear_live(session)
+            await drop(b, cfg)
             await toolbox.aclose()
             await b.aclose()
 

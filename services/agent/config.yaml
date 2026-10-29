@@ -2,18 +2,29 @@
 agent:
   bus:                                  # Valkey (Redis protocol) streams, shared with the gateway
     url: redis://localhost:6379/0
+    socket_timeout_secs: 30             # must stay above block_ms, or an idle blocking read times out the client
+    block_ms: 2000                      # one blocking read for new tasks
+    retry_backoff_secs: [0.5, 1, 2, 5]  # the worker waits this long (then the last value) after a bus error
     tasks_stream: delegate:tasks        # DelegateTask in (consumer group below)
     group: agent
     results_prefix: "delegate:results:" # + session_id: DelegateResult out, read by the gateway holding the call
     callbacks_stream: delegate:callbacks  # results for calls that ended: phone callback or push
+    callbacks_ttl_secs: 86400           # entries older than this are trimmed (nothing consumes them yet: ADR 0004)
     live_prefix: "session:live:"        # + session_id, refreshed by the gateway while the call is up
-    live_ttl_secs: 15
-    done_prefix: "delegate:done:"       # + task_id: a result is published once
-    delivered_prefix: "delegate:delivered:"  # + task_id: a result is spoken or called back once
+    live_ttl_secs: 30
+    live_refresh_secs: 5
+    delivered_prefix: "delegate:delivered:"  # + task_id: whoever delivers a result (gateway or callback), once
+    spoken_prefix: "delegate:spoken:"   # + task_id: the bot finished saying it
+    called_back_prefix: "delegate:called_back:"  # + task_id: queued for the callback, once
+    awaiting_key: "delegate:awaiting"   # results left for a live call, until spoken; any worker sweeps it
+    sweep_secs: 10
     key_ttl_secs: 86400
     results_ttl_secs: 3600              # user text in results streams expires
     stream_maxlen: 10000
-    reclaim_idle_secs: 300              # a task a dead worker held this long is run again
+    # A task a dead worker held this long is reclaimed. It must exceed the gateway's system2.deadline_secs, so a
+    # task on a live worker is never taken twice (tests/test_system2_config.py checks it). A reclaimed task is
+    # past its deadline, so it is reported as failed.
+    reclaim_idle_secs: 300
   workers: 4                            # tasks run at once per agent process
   brain:
     provider: anthropic                 # anthropic (hosted, default), or an openai_compat entry below
@@ -37,10 +48,13 @@ agent:
   tools: [run_python, web_search, read_page]   # tenant allow-list; each skill uses a subset
   sandbox:                              # run_python: one throwaway container per run, no network, no mounts
     image: python:3.13.15-slim@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
-    timeout_secs: 20
+    timeout_secs: 20                    # enforced inside the container too (coreutils timeout -s KILL)
+    start_grace_secs: 10                # container start-up allowed on top of the timeout
+    kill_wait_secs: 10
     memory: 256m
     cpus: "0.5"
     pids_limit: 64
+    tmpfs_size: 64m
     output_max_bytes: 16000
   web:                                  # web_search / read_page: Wikipedia's API only (no key, no arbitrary URLs)
     api: "https://{lang}.wikipedia.org/w/api.php"
@@ -49,8 +63,10 @@ agent:
     # email). Without one the API answers 403 and lookups fail with a clear error. The owner fills this in.
     user_agent: "voice-agent-system2/0.1 (operator contact not set)"
     timeout_secs: 10
+    retries: 3
+    retry_backoff_secs: 0.5             # doubles each retry
     search_results: 5
-    page_max_chars: 6000
+    page_max_chars: 3000                # under tool_result_max_chars, so a page always reaches the brain as valid JSON
   failure_lines:                        # spoken when a task cannot finish
     en: Sorry, I couldn't finish that. Please try again later.
     es: Perdona, no he podido terminarlo. Inténtalo de nuevo más tarde.

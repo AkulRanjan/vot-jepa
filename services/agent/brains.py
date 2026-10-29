@@ -72,7 +72,8 @@ class AnthropicBrain:
                 blocks: list[dict[str, Any]] = [{"type": "text", "text": t.text}] if t.text else []
                 blocks += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments or {}}
                            for c in t.tool_calls]
-                out.append({"role": "assistant", "content": blocks})
+                # An empty reply has no blocks, and the Messages API rejects an empty assistant turn.
+                out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no reply)"}]})
             else:
                 out.append({"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": r.id, "content": r.content, "is_error": r.is_error}

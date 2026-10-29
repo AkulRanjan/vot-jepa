@@ -80,7 +80,8 @@ class Toolbox:
 
     async def _get(self, api: str, params: dict[str, Any]) -> dict[str, Any]:
         """Retries transient failures with backoff (playbook: System 2 -> tools)."""
-        for attempt in range(3):
+        tries, backoff = self._web["retries"], self._web["retry_backoff_secs"]
+        for attempt in range(tries):
             try:
                 r = await self._http.get(api, params={**params, "format": "json", "formatversion": 2})
                 if r.status_code == 403:  # Wikimedia's robot policy: the User-Agent must name a reachable operator
@@ -90,9 +91,9 @@ class Toolbox:
                     r.raise_for_status()
                     return r.json()
             except httpx.TransportError:
-                if attempt == 2:
+                if attempt == tries - 1:
                     raise
-            await asyncio.sleep(0.5 * 2 ** attempt)
+            await asyncio.sleep(backoff * 2 ** attempt)
         r.raise_for_status()
         return r.json()
 
