@@ -72,7 +72,11 @@ gateway:
     deadline_grace_secs: 15       # no result even then (no worker, a lost task): the gateway says it failed
     slow_notice_secs: 20          # no result by then: tell the caller it is still coming
     quiet_secs: 1.5               # a result is spoken only after this much quiet (a reply may be on its way)
-    speak_timeout_secs: 10        # the bot never started saying a result (TTS trouble): try once more
+    # A sentence of ours with no audio by then (TTS trouble) is retried. Above both voices' tts_timeout_secs, so a
+    # sentence the fallback voice is still synthesising is not said twice (tests/test_system2_config.py).
+    speak_timeout_secs: 20
+    other_speech_grace_secs: 20   # the Talker's speech passed through: wait this long at most for it to be said
+    max_speak_attempts: 3         # a result interrupted or unspoken this often waits for the callback
     poll_ms: 500
   system2_lines:
     slow:  # playbook: tell the user it is queued and will come back; it does, in the call or by callback

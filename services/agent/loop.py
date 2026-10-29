@@ -121,7 +121,13 @@ class Agent:
                 transcript.append(Turn("user", "Use a tool, or call finish."))
                 continue
             results = []
+            alone = len(reply.tool_calls) == 1
             for call in reply.tool_calls:
+                if call.name == "finish" and not alone:
+                    # Its other calls' results were not seen yet: a crashed program or an unread skill
+                    # would otherwise "succeed".
+                    results.append(ToolResult(call.id, "call finish alone, after reading your other results", True))
+                    continue
                 if call.name == "finish" and (done := self._finish(task, call, skill, step)) is not None:
                     return done
                 content, is_error = await self._execute(call, skill, task)
@@ -152,7 +158,7 @@ class Agent:
         if call.name not in self._validators:
             return f"unknown tool {call.name}", True
         if errors := sorted(e.message for e in self._validators[call.name].iter_errors(args)):
-            return bounded(f"invalid arguments: {'; '.join(errors)}", 500), True
+            return bounded(f"invalid arguments: {'; '.join(errors)}", self._cfg["tool_error_max_chars"]), True
         if call.name == "choose_skill":
             name = args.get("name")
             if name not in self._skills:

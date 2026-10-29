@@ -77,8 +77,12 @@ class TurnAudioBuffer(FrameProcessor):
             buf.extend(frame.audio)
             if len(buf) > self._max:
                 del buf[: len(buf) - self._max]
-        elif isinstance(frame, UserStartedSpeakingFrame) and len(buf) > self._preroll:
-            del buf[: len(buf) - self._preroll]
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            # Decided at the turn's start: speech that began during the notice is never kept, even if the turn
+            # ends after it (the mute can be released early by an error).
+            self._s.turn_recordable = self._s.notice_done
+            if len(buf) > self._preroll:
+                del buf[: len(buf) - self._preroll]
         elif isinstance(frame, BotStoppedSpeakingFrame) and not self._s.notice_done:
             self._s.notice_done = True  # the user was muted until now (MuteUntilFirstBotComplete)
         await self.push_frame(frame, direction)
@@ -111,9 +115,10 @@ class TurnRouter(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame) and not frame.speculation:
+            recordable, self._s.turn_recordable = self._s.turn_recordable, False
             pcm = self._new_turn(frame)
             await self.push_frame(frame, direction)
-            if pcm:  # after the push: a disk write must never delay the Talker
+            if pcm and recordable:  # after the push: a disk write must never delay the Talker
                 self._s.background(self._save(self._s.turn_id, pcm))
             return
         await self.push_frame(frame, direction)
@@ -149,7 +154,7 @@ class TurnRouter(FrameProcessor):
         """Keeps a turn's audio only after the recording notice played, and only while the consent still allows it
         (re-read, so a revocation or deletion during the call stops recording at the next turn)."""
         s = self._s
-        if not s.notice_done or s.consent is None or not s.consent.train_audio:
+        if s.consent is None or not s.consent.train_audio:
             return
         if s.consent_source is not None:
             s.consent = await s.consent_source(s.consent.user_id)

@@ -63,8 +63,25 @@ class Worker:
         result = await self._agent.run(task)
         if not RESULT.is_valid(result):  # never retried for this: it would fail the same way
             result = self._agent.failure(task, "invalid result")
-        outcome = await self._bus.publish(task, result)
+        outcome = await self._publish(task, result)
         logger.info(f"task {task['task_id']}: result {outcome}")
+
+    async def _publish(self, task: dict[str, Any], result: dict[str, Any]) -> str:
+        """Retries a publish while holding the result: a Valkey blip must not turn a finished task into a
+        reclaimed, past-deadline failure. Gives up (the task stays queued) after publish_retry_secs."""
+        backoff, limit = self._cfg["bus"]["retry_backoff_secs"], self._cfg["bus"]["publish_retry_secs"]
+        loop = asyncio.get_running_loop()
+        give_up, failures = loop.time() + limit, 0
+        while True:
+            try:
+                return await self._bus.publish(task, result)
+            except Exception as e:
+                if loop.time() >= give_up:
+                    raise
+                wait = backoff[min(failures, len(backoff) - 1)]
+                failures += 1
+                logger.warning(f"task {task['task_id']}: publish failed ({type(e).__name__}); retrying in {wait} s")
+                await asyncio.sleep(wait)
 
     def _spawn(self, coro) -> None:
         t = asyncio.get_running_loop().create_task(coro)
@@ -85,6 +102,14 @@ class Worker:
         backoff = self._cfg["bus"]["retry_backoff_secs"]
         failures = 0
         self._spawn(self._sweep_forever())
+        try:
+            await self._take_forever(backoff, failures)
+        finally:  # shutdown: stop the sweep and running tasks before the bus and toolbox close under them
+            for t in list(self._tasks):
+                t.cancel()
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _take_forever(self, backoff: list[float], failures: int) -> None:
         while True:
             await self._slots.acquire()  # a free worker first; handle() gives it back
             try:
@@ -108,7 +133,7 @@ class Worker:
 async def main() -> None:
     bus = DelegateBus.connect(os.environ.get("VA_BUS_URL"))
     sandbox = DockerSandbox(CFG["sandbox"])
-    await sandbox.ensure_image()
+    await sandbox.ensure_image()  # fail at start (compose restarts it) rather than on every compute task
     toolbox = Toolbox(CFG, sandbox=sandbox)
     try:
         await bus.ensure_group()

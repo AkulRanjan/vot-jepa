@@ -26,7 +26,7 @@ class Sandbox(Protocol):
 
 def docker_args(cfg: dict[str, Any], name: str) -> list[str]:
     return [
-        "docker", "run", "--rm", "-i", "--name", name, "--pull", "never",  # pulled once at start (ensure_image)
+        "docker", "run", "--rm", "-i", "--name", name, "--pull", "never",  # pulled once (ensure_image)
         "--network", "none", "--read-only", "--tmpfs", f"/tmp:rw,nosuid,nodev,size={cfg['tmpfs_size']}",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", str(cfg["pids_limit"]), "--memory", cfg["memory"], "--memory-swap", cfg["memory"],
@@ -57,17 +57,30 @@ async def _docker(*args: str, wait_secs: float | None = None) -> int:
         return -1
 
 
+class SandboxUnavailable(RuntimeError):
+    pass
+
+
 class DockerSandbox:
     def __init__(self, cfg: dict[str, Any]):
         self._cfg = cfg
+        self._image_ready = False
+        self._image_lock = asyncio.Lock()
 
     async def ensure_image(self) -> None:
-        """Pulls the pinned image once, so no run waits on a download (runs use --pull never)."""
-        if await _docker("image", "inspect", self._cfg["image"]) != 0:
-            await _docker("pull", self._cfg["image"])
+        """Pulls the pinned image once, so no run waits on a download (runs use --pull never). Raises if it
+        cannot be had: every run would fail anyway."""
+        async with self._image_lock:
+            if self._image_ready:
+                return
+            if await _docker("image", "inspect", self._cfg["image"]) != 0 and \
+                    await _docker("pull", self._cfg["image"]) != 0:
+                raise SandboxUnavailable(f"cannot pull {self._cfg['image']}")
+            self._image_ready = True
 
     async def run(self, code: str) -> RunResult:
-        name = f"va-sandbox-{uuid.uuid4().hex[:12]}"
+        await self.ensure_image()  # a no-op after the first time (the eval and tests have no worker start-up)
+        name = f"{self._cfg['name_prefix']}{uuid.uuid4().hex[:12]}"
         cfg, limit = self._cfg, self._cfg["output_max_bytes"]
         proc = await asyncio.create_subprocess_exec(
             *docker_args(cfg, name), stdin=asyncio.subprocess.PIPE,
@@ -89,7 +102,10 @@ class DockerSandbox:
                 # would leave it running. Shielded, so a cancellation cannot skip the cleanup.
                 await asyncio.shield(self._kill(name, proc))
         stdout, stderr = await out, await err
-        timed_out = proc.returncode != 0 and time.monotonic() - started >= cfg["timeout_secs"]
+        # timeout -s KILL exits 137 (128 + SIGKILL); a host-side kill leaves the run without a clean exit. The
+        # elapsed time tells a timeout from an out-of-memory kill, which is also 137.
+        timed_out = (proc.returncode == 137 or proc.returncode is None or proc.returncode < 0) and \
+            time.monotonic() - started >= cfg["timeout_secs"]
         return RunResult(None if timed_out else proc.returncode, stdout.decode(errors="replace"),
                          stderr.decode(errors="replace"), timed_out)
 

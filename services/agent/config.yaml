@@ -3,6 +3,9 @@ agent:
   bus:                                  # Valkey (Redis protocol) streams, shared with the gateway
     url: redis://localhost:6379/0
     socket_timeout_secs: 30             # must stay above block_ms, or an idle blocking read times out the client
+    connect_timeout_secs: 5
+    health_check_secs: 30
+    publish_retry_secs: 60              # keep retrying a result's publish this long (below reclaim_idle_secs)
     block_ms: 2000                      # one blocking read for new tasks
     retry_backoff_secs: [0.5, 1, 2, 5]  # the worker waits this long (then the last value) after a bus error
     tasks_stream: delegate:tasks        # DelegateTask in (consumer group below)
@@ -18,6 +21,7 @@ agent:
     called_back_prefix: "delegate:called_back:"  # + task_id: queued for the callback, once
     awaiting_key: "delegate:awaiting"   # results left for a live call, until spoken; any worker sweeps it
     sweep_secs: 10
+    sweep_after_secs: 30                # a result is swept only once this old (liveness is checked too)
     key_ttl_secs: 86400
     results_ttl_secs: 3600              # user text in results streams expires
     stream_maxlen: 10000
@@ -45,8 +49,10 @@ agent:
   max_steps: 8                          # brain calls per task
   budget_warning_step: 6                # from this step on, tool results carry a "finish now" note
   tool_result_max_chars: 4000           # longer tool output is cut before it goes back to the brain
+  tool_error_max_chars: 500             # argument errors sent back to the brain
   tools: [run_python, web_search, read_page]   # tenant allow-list; each skill uses a subset
   sandbox:                              # run_python: one throwaway container per run, no network, no mounts
+    name_prefix: va-sandbox-
     image: python:3.13.15-slim@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
     timeout_secs: 20                    # enforced inside the container too (coreutils timeout -s KILL)
     start_grace_secs: 10                # container start-up allowed on top of the timeout

@@ -25,6 +25,8 @@ class Session:
     turn: int = 0
     transcript: str = ""  # this turn's ASR transcript, "" when the turn had no user message
     notice_done: bool = False  # the recording notice has played; nothing is recorded before
+    # This turn started after the notice had played (set at the user's turn start): only such turns are kept.
+    turn_recordable: bool = False
     audio_buffer: bytearray = field(default_factory=bytearray)
     decision: "asyncio.Task[Decision] | None" = None
     _route: tuple[int, Action] | None = None

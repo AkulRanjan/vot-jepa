@@ -88,10 +88,8 @@ def tool_results(brain) -> list[ToolResult]:
     ([call("choose_skill", name="lookup"), call("run_python", code="1")], "not available in the lookup skill"),
     ([call("choose_skill", name="astrology")], "is not one of"),
     ([call("finish", status="succeeded", spoken_summary="Done.", result={})], "choose a skill"),
-    ([call("choose_skill", name="compute"), call("finish", status="succeeded", spoken_summary="", result={})],
-     "should be non-empty"),
-    ([call("choose_skill", name="compute"), call("finish", status="succeeded", spoken_summary="x" * 401,
-                                                 result={})], "is too long"),
+    ([call("finish", status="failed", spoken_summary="", result={})], "should be non-empty"),
+    ([call("finish", status="failed", spoken_summary="x" * 401, result={})], "is too long"),
     ([call("choose_skill", name="compute"), call("run_python", code=12)], "is not of type 'string'"),
     ([call("choose_skill", name="compute"), call("run_python", code="1", extra=True)], "Additional properties"),
     ([call("summon")], "unknown tool"),
@@ -233,3 +231,13 @@ def test_a_bad_deadline_is_a_failed_result_not_an_exception():
 def test_an_empty_reply_is_never_an_empty_assistant_turn():
     assert AnthropicBrain.messages([Turn("assistant")]) == [
         {"role": "assistant", "content": [{"type": "text", "text": "(no reply)"}]}]
+
+
+def test_finish_must_come_alone_so_the_brain_sees_its_other_results():
+    sandbox = FakeSandbox(RunResult(1, "", "ZeroDivisionError", False))
+    brain = Scripted(reply(call("choose_skill", name="compute")),
+                     reply(call("run_python", code="1/0"), FINISH),  # finishing without seeing the crash
+                     reply(FINISH))
+    result = run(agent(brain, sandbox))
+    assert result["result"]["steps"] == 3  # the mixed finish was refused
+    assert any(r.is_error and "finish alone" in r.content for r in tool_results(brain))

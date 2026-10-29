@@ -96,7 +96,7 @@ def route_turn(s: Session, router: TurnRouter, ctx: LLMContext):
 def test_gateway_persists_turn_audio_only_with_consent_after_the_notice(tmp_path, scopes, notice_done, saved):
     consent = ConsentStore(tmp_path / "c.sqlite").create("u", "CA", "v", "checkbox", **scopes) if scopes else None
     s = session(tmp_path, consent)
-    s.notice_done = notice_done
+    s.notice_done = s.turn_recordable = notice_done
     s.audio_buffer.extend(CHUNK * 10)
     route_turn(s, TurnRouter(s, Fixed(decision()), ("send_message",), 250, RATE),
                LLMContext(messages=[{"role": "user", "content": "text Maria"}]))
@@ -107,7 +107,7 @@ def test_gateway_stops_recording_when_consent_is_revoked_mid_call(tmp_path):
     store = ConsentStore(tmp_path / "c.sqlite")
     consent = store.create("u", "CA", "v", "checkbox", record=True, train_audio=True)
     s = session(tmp_path, consent)
-    s.notice_done = True
+    s.notice_done = s.turn_recordable = True
 
     async def latest(user_id):
         return store.active_for(user_id)
@@ -117,6 +117,24 @@ def test_gateway_stops_recording_when_consent_is_revoked_mid_call(tmp_path):
     route_turn(s, TurnRouter(s, Fixed(decision()), ("send_message",), 250, RATE),
                LLMContext(messages=[{"role": "user", "content": "text Maria"}]))
     assert not list((tmp_path / "audio").rglob("*.wav")) and s.consent is None
+
+
+def test_a_turn_that_started_during_the_notice_is_never_kept(tmp_path):
+    consent = ConsentStore(tmp_path / "c.sqlite").create("u", "CA", "v", "checkbox", record=True, train_audio=True)
+    s = session(tmp_path, consent)
+    buffer = TurnAudioBuffer(s, RATE, preroll_secs=0.5, max_secs=30)
+
+    async def go():
+        # The user starts talking while the notice plays, and the notice ends before the turn does.
+        await run_test(buffer, frames_to_send=[UserStartedSpeakingFrame(), InputAudioRawFrame(CHUNK, RATE, 1)])
+        s.notice_done = True
+        await run_test(TurnRouter(s, Fixed(decision()), ("send_message",), 250, RATE),
+                       frames_to_send=[LLMContextFrame(context=LLMContext(messages=[{"role": "user",
+                                                                                     "content": "hi"}]))])
+        await s.flush()
+
+    asyncio.run(go())
+    assert not list((tmp_path / "audio").rglob("*.wav"))
 
 
 def test_router_sends_audio_to_talker_and_keeps_history_as_text(tmp_path):

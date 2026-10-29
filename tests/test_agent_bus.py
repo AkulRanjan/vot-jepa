@@ -84,7 +84,7 @@ def test_result_for_an_ended_call_is_called_back_once_however_often_it_is_publis
 
 def test_sweep_calls_back_what_an_ended_call_never_spoke():
     async def go():
-        b = bus(live_ttl_secs=0.05)
+        b = bus(live_ttl_secs=0.05, sweep_after_secs=0)
         for t in ("unspoken", "spoken", "held"):
             await b.set_live(f"s-{t}")
             await b.publish(task(task_id=f"d-{t}", session_id=f"s-{t}"), result(f"d-{t}"))
@@ -100,7 +100,7 @@ def test_sweep_calls_back_what_an_ended_call_never_spoke():
 
 def test_sweep_leaves_results_for_calls_still_live():
     async def go():
-        b = bus(live_ttl_secs=0.05)
+        b = bus(live_ttl_secs=0.05, sweep_after_secs=0)
         await b.set_live("s-1")
         await b.publish(task(), result())
         await asyncio.sleep(0.1)
@@ -115,7 +115,7 @@ def test_hang_up_race_delivers_exactly_once_under_any_interleaving():
     callback per result, never zero, never two."""
     async def one(seed: int) -> list[dict]:
         rng = random.Random(seed)
-        b = bus(live_ttl_secs=0.01)
+        b = bus(live_ttl_secs=0.01, sweep_after_secs=0)
         await b.set_live("s-1")
 
         async def agent():
@@ -215,3 +215,89 @@ def test_worker_survives_bus_errors():
         return flaky.calls
 
     assert asyncio.run(go()) > 3  # kept reading after two failures
+
+
+def test_spoken_and_called_back_never_both_under_any_interleaving():
+    """The gateway may be saying a result while it hangs up, the agent publishes, and a worker sweeps: each result
+    is either spoken or called back, exactly once."""
+    async def one(seed: int) -> tuple[bool, int]:
+        rng = random.Random(seed)
+        b = bus(sweep_after_secs=0)  # the gateway keeps the call live until it hangs up, as it refreshes it
+        await b.set_live("s-1")
+        await b.publish(task(), result())
+        gateway_speaks = rng.random() < 0.5
+
+        async def gateway():
+            await asyncio.sleep(rng.random() * 0.01)
+            if gateway_speaks and await b.claim("d-1", "gateway:s-1"):
+                await asyncio.sleep(rng.random() * 0.01)
+                await b.mark_spoken("d-1")  # the bot finished saying it
+            await b.clear_live("s-1")
+            for _, r in await b.results("s-1", "0", None):
+                if not await b.spoken(r["task_id"]):
+                    await b.callback("s-1", r, "push", owner="gateway:s-1")
+
+        async def sweeper():
+            await asyncio.sleep(rng.random() * 0.03)
+            await b.sweep()
+
+        await asyncio.gather(gateway(), sweeper())
+        await asyncio.sleep(0.02)
+        await b.sweep()
+        return await b.spoken("d-1"), len(await callbacks(b))
+
+    for seed in range(40):
+        was_spoken, called_back = asyncio.run(one(seed))
+        assert (was_spoken, called_back) in ((True, 0), (False, 1)), seed
+
+
+def test_worker_retries_a_publish_while_holding_the_result():
+    class FlakyPublish:
+        def __init__(self, real):
+            self.real, self.fails = real, 2
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+        async def publish(self, t, r):
+            if self.fails:
+                self.fails -= 1
+                raise ConnectionError("valkey blip")
+            return await self.real.publish(t, r)
+
+    async def go():
+        b = bus()
+        await b.ensure_group()
+        await b.submit(task())
+        cfg = {"workers": 1, "bus": {**CONFIG, "retry_backoff_secs": [0.01], "publish_retry_secs": 5}}
+        agent = FixedAgent(result())
+        w = Worker(FlakyPublish(b), agent, cfg=cfg)  # type: ignore[arg-type]
+        await handle_all(w, b)
+        return await callbacks(b), agent.ran, await b._r.xlen(CONFIG["tasks_stream"])
+
+    sent, ran, left = asyncio.run(go())
+    assert sent == [result()] and ran == ["d-1"] and left == 0  # run once, published once the bus was back
+
+
+def test_worker_shutdown_cancels_its_tasks():
+    class Idle:
+        async def take(self, consumer, count, block_ms):
+            await asyncio.sleep(0.01)
+            return []
+
+        async def ensure_group(self):
+            pass
+
+        async def sweep(self):
+            return 0
+
+    async def go():
+        cfg = {"workers": 1, "bus": {**CONFIG, "retry_backoff_secs": [0.01], "block_ms": 10, "sweep_secs": 60}}
+        w = Worker(Idle(), FixedAgent(result()), cfg=cfg)  # type: ignore[arg-type]
+        running = asyncio.create_task(w.run_forever())
+        await asyncio.sleep(0.05)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        return w._tasks
+
+    assert asyncio.run(go()) == set()

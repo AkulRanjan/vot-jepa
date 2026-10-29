@@ -231,9 +231,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         await runner.add_workers(worker)
         await runner.run()
     await decider.aclose()
+    await session.flush()  # first: background writes (mark_spoken) still need the bus
     if bus is not None:
         await bus.aclose()
-    await session.flush()
 
 
 async def bot(runner_args: RunnerArguments):

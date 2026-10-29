@@ -21,3 +21,9 @@ def test_the_call_stays_live_between_refreshes():
 
 def test_a_page_always_reaches_the_brain_whole():
     assert AGENT["web"]["page_max_chars"] + 500 < AGENT["tool_result_max_chars"]  # 500: JSON keys, title, url
+
+
+def test_a_sentence_the_fallback_voice_is_still_saying_is_not_retried():
+    s2 = GATEWAY["system2"]
+    assert s2["speak_timeout_secs"] > 2 * GATEWAY["tts_timeout_secs"]
+    assert s2["other_speech_grace_secs"] > 2 * GATEWAY["tts_timeout_secs"]

@@ -32,7 +32,8 @@ class DelegateBus:
     def connect(cls, url: str | None = None, cfg: dict[str, Any] = CONFIG) -> "DelegateBus":
         # redis-py's default socket timeout (5 s) would cut blocking reads short; ours stays above block_ms.
         return cls(Redis.from_url(url or cfg["url"], decode_responses=True, socket_timeout=cfg["socket_timeout_secs"],
-                                  socket_connect_timeout=5, health_check_interval=30), cfg)
+                                  socket_connect_timeout=cfg["connect_timeout_secs"],
+                                  health_check_interval=cfg["health_check_secs"]), cfg)
 
     async def aclose(self) -> None:
         await self._r.aclose()
@@ -60,9 +61,11 @@ class DelegateBus:
         return [(mid, _parse(fields, "task")) for mid, fields in entries]
 
     async def done(self, message_id: str) -> None:
-        """Ack and delete: the task's text (user speech) does not stay in the stream."""
-        await self._r.xack(self._c["tasks_stream"], self._c["group"], message_id)
-        await self._r.xdel(self._c["tasks_stream"], message_id)
+        """Ack and delete, in one transaction: the task's text (user speech) does not stay in the stream."""
+        async with self._r.pipeline(transaction=True) as tx:
+            tx.xdel(self._c["tasks_stream"], message_id)
+            tx.xack(self._c["tasks_stream"], self._c["group"], message_id)
+            await tx.execute()
 
     # --- results (agent -> gateway, or callback) ---
 
@@ -111,15 +114,18 @@ class DelegateBus:
         if not await self._r.set(self._c["called_back_prefix"] + task_id, 1, nx=True, ex=self._c["key_ttl_secs"]):
             return False
         oldest = int((time.time() - self._c["callbacks_ttl_secs"]) * 1000)
+        # Exact trimming: approximate (~) only drops whole stream nodes, so a small stream would never shrink.
         await self._r.xadd(self._c["callbacks_stream"], {"session_id": session_id, "channel": channel,
-                                                         "result": json.dumps(result)}, minid=oldest)
+                                                         "result": json.dumps(result)}, minid=oldest,
+                           approximate=False)
+        await self._r.expire(self._c["callbacks_stream"], self._c["callbacks_ttl_secs"])
         return True
 
     async def sweep(self) -> int:
         """Results left for a live call that is no longer live (the gateway died, or never drained) go to the
         callback; delivered ones are forgotten. Returns how many went to the callback."""
         sent = 0
-        due = await self._r.zrangebyscore(self._c["awaiting_key"], "-inf", time.time() - self._c["live_ttl_secs"])
+        due = await self._r.zrangebyscore(self._c["awaiting_key"], "-inf", time.time() - self._c["sweep_after_secs"])
         for task_id in due:
             data = await self._r.hget(self._c["awaiting_key"] + ":data", task_id)
             entry = _parse({"e": data} if data else None, "e")
@@ -129,8 +135,10 @@ class DelegateBus:
                 # The call ended unspoken (or its gateway died holding the claim): hand it to the callback.
                 sent += await self.callback(entry["session_id"], entry["result"], entry["channel"],
                                             owner=await self.owner(task_id))
-            await self._r.zrem(self._c["awaiting_key"], task_id)
-            await self._r.hdel(self._c["awaiting_key"] + ":data", task_id)
+            async with self._r.pipeline(transaction=True) as tx:  # data and index go together
+                tx.hdel(self._c["awaiting_key"] + ":data", task_id)
+                tx.zrem(self._c["awaiting_key"], task_id)
+                await tx.execute()
         return sent
 
     # --- call liveness (gateway) ---

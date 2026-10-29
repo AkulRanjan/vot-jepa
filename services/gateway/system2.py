@@ -5,9 +5,12 @@ callback path (services/agent/bus.py has the delivery rules).
 
     ... DecisionGate -> System2Bridge -> TTS ...
 
-A result counts as delivered once the bot has finished saying it. If the user interrupts it, it goes back in the
-queue, and if the call ends first, to the callback. The gateway claims a result before speaking it (one deliverer
-per task) and keeps the claim, so whatever it could not finish it hands to the callback itself.
+Everything the bridge says (results and its own lines) goes through one queue, one utterance at a time. An
+utterance is pushed one sentence per TTSSpeakFrame; Pipecat's output transport sends a BotStoppedSpeakingFrame after
+each sentence's audio, so the utterance is done when every sentence has stopped. A result counts as delivered only
+then. If the user interrupts it, or the TTS never says it, it goes back in the queue (up to max_speak_attempts),
+and if the call ends first, to the callback. The gateway claims a result before speaking it (one deliverer per
+task) and keeps the claim, so whatever it could not finish it hands to the callback itself.
 """
 import asyncio
 import re
@@ -28,6 +31,7 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMTextFrame,
     StartFrame,
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
@@ -50,11 +54,22 @@ class DelegateFrame(DataFrame):
 
 
 @dataclass
-class _Speaking:
-    result: dict[str, Any]
-    since: float
-    attempts: int
-    started: bool = False  # the bot began saying it
+class _Utterance:
+    sentences: list[str]
+    result: dict[str, Any] | None = None  # None: one of the bridge's own lines
+    attempts: int = 0
+
+
+@dataclass
+class _InFlight:
+    utterance: _Utterance
+    left: int  # sentences not finished yet
+    progress_at: float
+    started: bool = False  # the current sentence's audio began
+
+
+def sentences(text: str) -> list[str]:
+    return [s for s in SENTENCE_END.split(text.strip()) if s]
 
 
 class System2Bridge(FrameProcessor):
@@ -65,13 +80,15 @@ class System2Bridge(FrameProcessor):
         self._owner = f"gateway:{session.session_id}"
         self._user_speaking = self._bot_speaking = self._responding = False
         self._last_activity = time.monotonic()
+        self._other_speech_until = 0.0  # speech that is not ours passed through: wait for it to be said
         self._pending: dict[str, float] = {}  # task_id -> submitted at, until its result arrives
         self._abandoned: set[str] = set()  # the caller was told it failed: a late result is not spoken
         self._told_slow: set[str] = set()
-        self._results: list[tuple[dict[str, Any], int]] = []  # (result, attempts so far): arrived, not yet spoken
-        self._unspoken: list[dict[str, Any]] = []  # the TTS never managed to say these: callback at hang-up
+        self._queue: list[_Utterance] = []
+        self._flight: _InFlight | None = None
+        self._unspoken: list[dict[str, Any]] = []  # gave up saying these: callback at hang-up
         self._owned: set[str] = set()  # task_ids this gateway claimed
-        self._speaking: _Speaking | None = None
+        self._settling: set[asyncio.Task] = set()  # mark_spoken writes in flight
         self._after = "0"  # last results-stream id read
         self._loop_task: asyncio.Task | None = None
 
@@ -81,10 +98,13 @@ class System2Bridge(FrameProcessor):
 
     @property
     def _idle(self) -> bool:
-        """Nobody is talking, no reply is in flight, and it has been quiet for a moment: after the user stops
-        talking, a reply is usually being prepared (decision, Talker) before any frame shows it."""
-        busy = self._user_speaking or self._bot_speaking or self._responding or self._speaking is not None
-        return not busy and time.monotonic() - self._last_activity >= self._cfg["quiet_secs"]
+        """Nobody is talking, nothing is on its way to the TTS, and it has been quiet for a moment (after the user
+        stops, a reply is usually being prepared before any frame shows it)."""
+        now = time.monotonic()
+        busy = self._user_speaking or self._bot_speaking or self._responding or self._flight is not None
+        return not busy and now >= self._other_speech_until and now - self._last_activity >= self._cfg["quiet_secs"]
+
+    # --- frames ---
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -102,35 +122,72 @@ class System2Bridge(FrameProcessor):
         await self.push_frame(frame, direction)
 
     def _observe(self, frame: Frame) -> None:
+        now = time.monotonic()
         if isinstance(frame, UserStartedSpeakingFrame | UserStoppedSpeakingFrame):
             self._user_speaking = isinstance(frame, UserStartedSpeakingFrame)
         elif isinstance(frame, LLMFullResponseStartFrame | LLMFullResponseEndFrame):
             self._responding = isinstance(frame, LLMFullResponseStartFrame)
+        elif isinstance(frame, LLMTextFrame | TTSSpeakFrame):
+            # The Talker's (or the gateway's) speech, on its way to the TTS: busy until the bot has said it, or the
+            # TTS has had time for both voices.
+            self._other_speech_until = now + self._cfg["other_speech_grace_secs"]
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
-            if self._speaking:
-                self._speaking.started = True
+            if self._flight:
+                self._flight.started, self._flight.progress_at = True, now
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
-            if self._speaking and self._speaking.started:
-                done, self._speaking = self._speaking, None
-                if self._bus is not None:
-                    self._s.background(self._mark_spoken(done.result["task_id"]))
-                self._s.emit_soon("delegate.spoken", task_id=done.result["task_id"], status=done.result["status"])
+            self._other_speech_until = 0.0
+            if self._flight and self._flight.started:
+                self._flight.left -= 1
+                self._flight.started, self._flight.progress_at = False, now
+                if self._flight.left <= 0:
+                    self._finished(self._flight.utterance)
         elif isinstance(frame, InterruptionFrame):
             self._responding = False  # the reply's end frame may have been flushed with it
-            if self._speaking:  # cut off: say it again at the next quiet moment
-                self._results.insert(0, (self._speaking.result, self._speaking.attempts))
-                self._speaking = None
+            if self._flight:  # cut off
+                self._retry(self._flight.utterance, "interrupted")
         else:
             return
-        self._last_activity = time.monotonic()
+        self._last_activity = now
+
+    def _finished(self, utterance: _Utterance) -> None:
+        self._flight = None
+        if utterance.result is not None:
+            task_id = utterance.result["task_id"]
+            self._settle(task_id)
+            self._s.emit_soon("delegate.spoken", task_id=task_id, status=utterance.result["status"])
+
+    def _retry(self, utterance: _Utterance, why: str) -> None:
+        """Results go back to the front of the queue, up to max_speak_attempts, then wait for the callback; the
+        bridge's own lines are not repeated."""
+        self._flight = None
+        if utterance.result is None:
+            return
+        utterance.attempts += 1
+        if utterance.attempts < self._cfg["max_speak_attempts"]:
+            self._queue.insert(0, utterance)
+        else:
+            self._unspoken.append(utterance.result)
+            self._s.emit_soon("delegate.unspoken", task_id=utterance.result["task_id"], reason=why)
+
+    def _say(self, text: str) -> None:
+        self._queue.append(_Utterance(sentences(text)))
+
+    def _settle(self, task_id: str) -> None:
+        """Spoken, or the caller was told it failed: either way it must never be called back."""
+        if self._bus is not None:
+            t = asyncio.get_running_loop().create_task(self._mark_spoken(task_id))
+            self._settling.add(t)
+            t.add_done_callback(self._settling.discard)
 
     async def _mark_spoken(self, task_id: str) -> None:
         try:
             await self._bus.mark_spoken(task_id)  # type: ignore[union-attr]
         except Exception as e:  # worst case the caller also gets it by callback
             logger.warning(f"System 2 mark spoken: {type(e).__name__}")
+
+    # --- submitting ---
 
     async def _submit(self, goal: str) -> None:
         s = self._s
@@ -144,19 +201,29 @@ class System2Bridge(FrameProcessor):
                 raise RuntimeError("System 2 is not configured" if self._bus is None else "no transcript to hand off")
             await asyncio.wait_for(self._bus.submit(task), self._cfg["submit_timeout_secs"])
         except Exception as e:  # the call never blocks on System 2: say so and carry on
-            # The task may have been queued after all (a timeout after the write): its result is not spoken.
+            # The write may have landed after all (a timeout): its result must be neither spoken nor called back.
             self._abandoned.add(task["task_id"])
+            self._settle(task["task_id"])
             logger.warning(f"{s.turn_id}: delegate task not queued: {type(e).__name__}")
             s.emit_soon("delegate.failed", reason=type(e).__name__)
-            await self.push_frame(TTSSpeakFrame(self._line("unavailable")))
+            if self._bus is None:
+                await self.push_frame(TTSSpeakFrame(self._line("unavailable")))  # no queue runs without a bus
+            else:
+                self._say(self._line("unavailable"))
             return
         self._pending[task["task_id"]] = time.monotonic()
         s.emit_soon("delegate.submitted", task_id=task["task_id"])
+
+    # --- the results loop ---
 
     async def _loop(self) -> None:
         assert self._bus is not None
         next_refresh = 0.0
         while True:
+            # Local checks first: they need no bus, so they still run when Valkey is down.
+            self._check_flight()
+            self._check_overdue()
+            self._check_slow()
             try:
                 if time.monotonic() >= next_refresh:
                     await self._bus.set_live(self._s.session_id)
@@ -164,67 +231,82 @@ class System2Bridge(FrameProcessor):
                 for mid, result in await self._bus.results(self._s.session_id, self._after, self._cfg["poll_ms"]):
                     self._after = mid
                     await self._arrived(result)
-                self._check_speaking()
-                await self._check_overdue()
-                await self._speak_when_idle()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # the bus is down: keep the call going, try again shortly
                 logger.warning(f"System 2 results: {type(e).__name__}")
                 await asyncio.sleep(self._cfg["poll_ms"] / 1000)
+            try:
+                await self._speak_next()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f"System 2 speak: {type(e).__name__}")
 
     async def _arrived(self, result: dict[str, Any]) -> None:
         task_id = result["task_id"]
         self._pending.pop(task_id, None)
         if task_id in self._abandoned:
-            if await self._bus.claim(task_id, self._owner):  # type: ignore[union-attr]  # the caller heard it failed
-                self._s.emit_soon("delegate.discarded", task_id=task_id)
-        elif task_id not in self._owned and all(r["task_id"] != task_id for r, _ in self._results):
-            self._results.append((result, 0))  # the agent may publish a task twice: speak it once
+            await self._bus.claim(task_id, self._owner)  # type: ignore[union-attr]
+            self._settle(task_id)
+            self._s.emit_soon("delegate.discarded", task_id=task_id)
+            return
+        queued = any(u.result and u.result["task_id"] == task_id for u in self._queue)
+        flying = self._flight is not None and self._flight.utterance.result is not None \
+            and self._flight.utterance.result["task_id"] == task_id
+        if task_id not in self._owned and not queued and not flying:
+            self._queue.append(_Utterance(sentences(result["spoken_summary"]), result))  # once, even if republished
 
-    def _check_speaking(self) -> None:
-        """A result the bot never started saying (the TTS failed) gets one more try, then waits for the callback."""
-        sp = self._speaking
-        if sp and not sp.started and time.monotonic() - sp.since > self._cfg["speak_timeout_secs"]:
-            self._speaking = None
-            if sp.attempts < 2:
-                self._results.insert(0, (sp.result, sp.attempts))
-            else:
-                self._s.emit_soon("delegate.unspoken", task_id=sp.result["task_id"])
-                self._unspoken.append(sp.result)
+    def _check_flight(self) -> None:
+        """An utterance that stopped making progress (the TTS never said it) is retried."""
+        fl = self._flight
+        if fl and time.monotonic() - fl.progress_at > self._cfg["speak_timeout_secs"]:
+            self._retry(fl.utterance, "not spoken")
 
-    async def _check_overdue(self) -> None:
+    def _check_overdue(self) -> None:
         """The gateway keeps its own deadline: if no result came (no worker, a lost task), say it failed."""
         limit = self._cfg["deadline_secs"] + self._cfg["deadline_grace_secs"]
         for task_id, at in list(self._pending.items()):
-            if time.monotonic() - at > limit and self._idle:
+            if time.monotonic() - at > limit:
                 del self._pending[task_id]
                 self._abandoned.add(task_id)
+                self._settle(task_id)
                 self._s.emit_soon("delegate.overdue", task_id=task_id)
-                await self.push_frame(TTSSpeakFrame(self._line("failed")))
-                return
+                self._say(self._line("failed"))
 
-    async def _speak_when_idle(self) -> None:
-        if not self._idle:
-            return
-        if self._results:
-            result, attempts = self._results.pop(0)
-            self._speaking = _Speaking(result, time.monotonic(), attempts + 1)  # before the claim: see _hang_up
-            if result["task_id"] not in self._owned:
-                if not await self._bus.claim(result["task_id"], self._owner):  # type: ignore[union-attr]
-                    self._speaking = None  # someone else delivered it
-                    return
-                self._owned.add(result["task_id"])
-            for sentence in filter(None, SENTENCE_END.split(result["spoken_summary"].strip())):
-                await self.push_frame(TTSSpeakFrame(sentence))  # one TTS request per sentence
-            return
-        slow = self._cfg["slow_notice_secs"]
+    def _check_slow(self) -> None:
         for task_id, at in self._pending.items():
-            if task_id not in self._told_slow and time.monotonic() - at > slow:
+            if task_id not in self._told_slow and time.monotonic() - at > self._cfg["slow_notice_secs"]:
                 self._told_slow.add(task_id)  # once per task: the result still comes, now or by callback
                 self._s.emit_soon("delegate.slow", task_id=task_id)
-                await self.push_frame(TTSSpeakFrame(self._line("slow")))
+                self._say(self._line("slow"))
+
+    async def _speak_next(self) -> None:
+        if not self._idle or not self._queue:
+            return
+        utterance = self._queue.pop(0)
+        flight = self._flight = _InFlight(utterance, len(utterance.sentences), time.monotonic())
+        result = utterance.result
+        if result is not None and result["task_id"] not in self._owned:
+            task_id = result["task_id"]
+            try:
+                claimed = await self._bus.claim(task_id, self._owner)  # type: ignore[union-attr]
+                # A claim whose reply was lost is still ours.
+                ours = claimed or await self._bus.owner(task_id) == self._owner  # type: ignore[union-attr]
+            except Exception:
+                if self._flight is flight:
+                    self._flight = None
+                    self._queue.insert(0, utterance)  # the bus hiccuped: try again later, no attempt used
+                raise
+            if not ours:
+                if self._flight is flight:
+                    self._flight = None  # someone else delivered it
                 return
+            self._owned.add(task_id)
+            if self._flight is not flight:
+                return  # interrupted while claiming: it is back in the queue
+        for sentence in utterance.sentences:
+            await self.push_frame(TTSSpeakFrame(sentence))  # one TTS request per sentence
 
     async def _hang_up(self) -> None:
         """Not live first, then drain: see the delivery rules in services/agent/bus.py."""
@@ -234,17 +316,19 @@ class System2Bridge(FrameProcessor):
         if self._bus is None:
             return
         try:
+            # Spoken marks land before the call stops being live, or a sweep could call back what was said.
+            await asyncio.gather(*self._settling, return_exceptions=True)
             await self._bus.clear_live(self._s.session_id)
             unread = [r for _, r in await self._bus.results(self._s.session_id, self._after, block_ms=None)
                       if r["task_id"] not in self._abandoned]
-            left = ([self._speaking.result] if self._speaking else []) + [r for r, _ in self._results] \
-                + self._unspoken + unread
-            for result in left:
+            flying = [self._flight.utterance.result] if self._flight and self._flight.utterance.result else []
+            queued = [u.result for u in self._queue if u.result is not None]
+            for result in flying + queued + self._unspoken + unread:
                 # Owner-aware: a result this gateway claimed (even a claim that landed just as it hung up) is
                 # handed over; one nobody claimed is claimed for the callback.
                 if await self._bus.callback(self._s.session_id, result, self._channel, owner=self._owner):
                     self._s.emit_soon("delegate.callback", task_id=result["task_id"], channel=self._channel)
-            self._results.clear()
-            self._speaking = None
+            self._queue.clear()
+            self._flight = None
         except Exception as e:  # the agent's sweep sends anything left here to the callback path
             logger.warning(f"System 2 hang-up drain: {type(e).__name__}")

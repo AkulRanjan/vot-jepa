@@ -111,6 +111,35 @@ The skeptic review of ed78725 found these, all fixed with tests:
 - The gateway had no deadline of its own. Tool arguments were not validated. Retention claims did not hold.
 - Test gaps: an interleaving test for the hang-up race; integration tests that read the shared task stream.
 
+## Third review (same day)
+A third pass, over the fixes, found these; all fixed with tests:
+- **Partly-spoken results.** A two-sentence result was marked spoken after its first sentence, because Pipecat
+  sends BotStopped after each sentence. The bridge now counts every sentence.
+- **Own lines credited to results.** The bridge's own lines could be credited as a result's audio. All its speech
+  now goes through one queue, one utterance at a time. Speech passing through on its way to the TTS (the Talker's)
+  keeps the bridge waiting until the bot has said it.
+- **Callbacks after "failed".** A task the caller heard fail could still be called back. Abandoned tasks are now
+  settled (marked as if spoken).
+- **Publish failures.** A failed publish dropped a finished result. The worker now retries while holding it.
+- **Bridge checks while Valkey is down.** The gateway deadline and the "still working" line did not run while
+  Valkey was unreachable. Both checks now run before any bus call.
+- **Sandbox image.** It was pulled only at worker start; `run()` now ensures it, and a failed pull raises.
+- **finish in a mixed reply.** `finish` mixed with other calls was accepted unseen. It must now come alone.
+- **Retention.** Callbacks were trimmed approximately, which never trims a small stream. Trimming is now exact,
+  with an expiry.
+- **Data before index.** Multi-key writes now run in transactions.
+- **Shutdown and timing.**
+  - Worker shutdown now cancels its tasks.
+  - The gateway flushes before closing the bus.
+  - Spoken marks land before the call stops being live.
+  - `speak_timeout_secs` now exceeds both TTS voices' timeouts.
+- **Consent snapshot.** Whether a turn may be recorded is now decided when the user starts speaking: speech that
+  began during the notice is never kept.
+
+Accepted edge: liveness is a TTL key. If the gateway cannot reach Valkey for longer than `live_ttl_secs` while the
+worker can, the sweep may call back a result the gateway is still saying, so the caller gets it twice (spoken and
+by callback). Duplicates are preferred to losses here.
+
 ## Revisit when
 The Phase 2 gate runs with a real key, or a benchmark brain is served. Compare success, steps and latency per
 type in `evals/reports/system2-*.json`.

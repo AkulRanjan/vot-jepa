@@ -24,8 +24,16 @@ from services.agent.worker import CFG, RESULT, Worker
 pytestmark = pytest.mark.integration
 
 
+PREFIX = f"va-sandbox-it-{uuid.uuid4().hex[:6]}-"  # this run's containers only, never a live agent's
+
+
 def sandbox(**cfg) -> DockerSandbox:
-    return DockerSandbox({**CFG["sandbox"], **cfg})
+    return DockerSandbox({**CFG["sandbox"], "name_prefix": PREFIX, **cfg})
+
+
+def leftover_containers() -> str:
+    return subprocess.run(["docker", "ps", "-q", "--filter", f"name={PREFIX}"], capture_output=True,
+                          text=True).stdout.strip()
 
 
 def test_sandbox_runs_python():
@@ -51,8 +59,7 @@ def test_sandbox_allows_scratch_files_in_tmp():
 def test_sandbox_kills_a_runaway_program():
     r = asyncio.run(sandbox(timeout_secs=3).run("while True: pass"))
     assert r.timed_out
-    left = subprocess.run(["docker", "ps", "-q", "--filter", "name=va-sandbox-"], capture_output=True, text=True)
-    assert left.stdout.strip() == "", "a sandbox container outlived its timeout"
+    assert leftover_containers() == "", "a sandbox container outlived its timeout"
 
 
 def test_wikipedia_tools():
@@ -142,8 +149,7 @@ def test_a_cancelled_run_leaves_no_container():
         except TimeoutError:
             pass
     asyncio.run(go())
-    left = subprocess.run(["docker", "ps", "-q", "--filter", "name=va-sandbox-"], capture_output=True, text=True)
-    assert left.stdout.strip() == "", "a sandbox container outlived its cancelled run"
+    assert leftover_containers() == "", "a sandbox container outlived its cancelled run"
 
 
 def test_every_task_type_completes_with_the_real_brain():
