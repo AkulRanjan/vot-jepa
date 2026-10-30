@@ -65,7 +65,8 @@ voxcpm 2.0.3).
     license metadata).
 
 ## Amended after the second review (2026-10-29)
-- The recording notice is an uninterruptible frame. Pipecat releases the user mute on any error before the bot
+- The recording notice is spoken by the gateway's speech queue (services/gateway/system2.py) and counts as heard
+  only once its audio has gone out in full (ADR 0004, fourth review). It is an uninterruptible frame. Pipecat releases the user mute on any error before the bot
   speaks (an ASR connect error at call start, say), so the mute alone could not guarantee the notice is heard.
 - Logs: loguru runs with `diagnose=False, backtrace=False`, so an exception never prints local variables (which
   can hold transcripts).

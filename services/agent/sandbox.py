@@ -55,6 +55,9 @@ async def _docker(*args: str, wait_secs: float | None = None) -> int:
     except TimeoutError:
         proc.kill()
         return -1
+    except asyncio.CancelledError:  # a task deadline: never leave the docker CLI running behind it
+        proc.kill()
+        raise
 
 
 class SandboxUnavailable(RuntimeError):
@@ -73,8 +76,8 @@ class DockerSandbox:
         async with self._image_lock:
             if self._image_ready:
                 return
-            if await _docker("image", "inspect", self._cfg["image"]) != 0 and \
-                    await _docker("pull", self._cfg["image"]) != 0:
+            if await _docker("image", "inspect", self._cfg["image"], wait_secs=self._cfg["kill_wait_secs"]) != 0 \
+                    and await _docker("pull", self._cfg["image"], wait_secs=self._cfg["pull_timeout_secs"]) != 0:
                 raise SandboxUnavailable(f"cannot pull {self._cfg['image']}")
             self._image_ready = True
 

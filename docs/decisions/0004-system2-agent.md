@@ -136,6 +136,26 @@ A third pass, over the fixes, found these; all fixed with tests:
 - **Consent snapshot.** Whether a turn may be recorded is now decided when the user starts speaking: speech that
   began during the notice is never kept.
 
+## Fourth review (same day)
+- **Per-sentence counting was still wrong.** Bot-speaking frames mark runs of audio, not requests. A slow TTS
+  splits one sentence into two runs, and a Talker reply's late audio could be credited to a result.
+- **Delivery now follows played markers instead.** The bridge pushes a PlayedMarker after each of its utterances,
+  and after the filler and each Talker reply. Pipecat's TTS keeps the marker behind the audio queued before it,
+  and the output transport releases it only after writing that audio, so the PlaybackProbe after the transport
+  sees it once the audio has gone out.
+  - A result is delivered when its marker is back, audio was heard and the TTS reported no error. A sentence the
+    TTS cut short now reports an error.
+  - BotSpeakingFrame (every 0.2 s while audio plays) keeps a long sentence from timing out.
+- **The recording notice goes through the same path.** Nothing is recorded until it has been played in full,
+  and a turn whose pre-roll reaches back into it is not kept.
+- **Smaller fixes.**
+  - After hang-up, audio still flushing out no longer marks anything spoken, and abandoned tasks are re-settled
+    before liveness is cleared.
+  - The bridge's loop is cancelled in `cleanup()`.
+  - The deadline grace exceeds the publish retry window.
+  - The awaiting set is written data first, in one transaction.
+  - Docker calls are killed on cancellation and have timeouts.
+
 Accepted edge: liveness is a TTL key. If the gateway cannot reach Valkey for longer than `live_ttl_secs` while the
 worker can, the sweep may call back a result the gateway is still saying, so the caller gets it twice (spoken and
 by callback). Duplicates are preferred to losses here.

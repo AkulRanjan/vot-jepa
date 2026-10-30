@@ -24,7 +24,9 @@ class Session:
     consent_source: Callable[[str], Awaitable[Consent | None]] | None = None
     turn: int = 0
     transcript: str = ""  # this turn's ASR transcript, "" when the turn had no user message
-    notice_done: bool = False  # the recording notice has played; nothing is recorded before
+    notice_done: bool = False  # the recording notice has played in full; nothing is recorded before
+    notice_done_at: float = 0.0  # time.monotonic() when it finished
+    announce: Callable[[str], None] | None = None  # queues the recording notice (System2Bridge.say_notice)
     # This turn started after the notice had played (set at the user's turn start): only such turns are kept.
     turn_recordable: bool = False
     audio_buffer: bytearray = field(default_factory=bytearray)

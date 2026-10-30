@@ -5,7 +5,9 @@ agent:
     socket_timeout_secs: 30             # must stay above block_ms, or an idle blocking read times out the client
     connect_timeout_secs: 5
     health_check_secs: 30
-    publish_retry_secs: 60              # keep retrying a result's publish this long (below reclaim_idle_secs)
+    # Keep retrying a result's publish this long. Below the gateway's deadline_grace_secs, so a real result is
+    # never thrown away as late after the caller was told it failed (tests/test_system2_config.py).
+    publish_retry_secs: 10
     block_ms: 2000                      # one blocking read for new tasks
     retry_backoff_secs: [0.5, 1, 2, 5]  # the worker waits this long (then the last value) after a bus error
     tasks_stream: delegate:tasks        # DelegateTask in (consumer group below)
@@ -57,6 +59,7 @@ agent:
     timeout_secs: 20                    # enforced inside the container too (coreutils timeout -s KILL)
     start_grace_secs: 10                # container start-up allowed on top of the timeout
     kill_wait_secs: 10
+    pull_timeout_secs: 600              # docker pull of the pinned image, once per worker
     memory: 256m
     cpus: "0.5"
     pids_limit: 64

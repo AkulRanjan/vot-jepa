@@ -16,7 +16,6 @@ from jsonschema import Draft202012Validator
 from loguru import logger
 from pipecat.audio.utils import pcm_to_wav
 from pipecat.frames.frames import (
-    BotStoppedSpeakingFrame,
     EndWorkerFrame,
     Frame,
     InputAudioRawFrame,
@@ -62,11 +61,11 @@ class AudioFormatGuard(FrameProcessor):
 
 class TurnAudioBuffer(FrameProcessor):
     """Keeps the user's audio for the current turn (plus a short pre-roll) for the Talker and, with consent, storage.
-    Also notes when the bot's first speech (the recording notice) has finished: no audio is kept before that."""
+    A turn is recordable only if it started after the recording notice had played, pre-roll included."""
 
     def __init__(self, session: Session, sample_rate: int, preroll_secs: float, max_secs: float, **kwargs):
         super().__init__(**kwargs)
-        self._s = session
+        self._s, self._preroll_secs = session, preroll_secs
         self._preroll = int(preroll_secs * sample_rate) * 2
         self._max = int(max_secs * sample_rate) * 2
 
@@ -78,13 +77,12 @@ class TurnAudioBuffer(FrameProcessor):
             if len(buf) > self._max:
                 del buf[: len(buf) - self._max]
         elif isinstance(frame, UserStartedSpeakingFrame):
-            # Decided at the turn's start: speech that began during the notice is never kept, even if the turn
-            # ends after it (the mute can be released early by an error).
-            self._s.turn_recordable = self._s.notice_done
+            # Decided at the turn's start: speech that began during the notice (or whose pre-roll reaches back
+            # into it) is never kept, even if the turn ends after it.
+            s = self._s
+            s.turn_recordable = s.notice_done and time.monotonic() - s.notice_done_at >= self._preroll_secs
             if len(buf) > self._preroll:
                 del buf[: len(buf) - self._preroll]
-        elif isinstance(frame, BotStoppedSpeakingFrame) and not self._s.notice_done:
-            self._s.notice_done = True  # the user was muted until now (MuteUntilFirstBotComplete)
         await self.push_frame(frame, direction)
 
 

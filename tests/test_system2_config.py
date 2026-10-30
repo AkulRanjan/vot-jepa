@@ -27,3 +27,7 @@ def test_a_sentence_the_fallback_voice_is_still_saying_is_not_retried():
     s2 = GATEWAY["system2"]
     assert s2["speak_timeout_secs"] > 2 * GATEWAY["tts_timeout_secs"]
     assert s2["other_speech_grace_secs"] > 2 * GATEWAY["tts_timeout_secs"]
+
+
+def test_a_late_publish_still_lands_before_the_gateway_gives_up():
+    assert GATEWAY["system2"]["deadline_grace_secs"] > BUS["publish_retry_secs"]

@@ -87,6 +87,8 @@ class HttpTTSService(TTSService):
                         if self._on_fallback:
                             self._on_fallback(why)
                     if started:  # audio already played: retrying would repeat the start of the sentence
+                        # Say so: the gateway retries its own utterances when a sentence was cut short.
+                        yield ErrorFrame(error=f"TTS cut a sentence short ({why})")
                         return
         finally:
             await self.stop_ttfb_metrics()

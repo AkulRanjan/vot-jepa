@@ -75,9 +75,11 @@ class DelegateBus:
         await self._r.xadd(stream, {"result": json.dumps(result)}, maxlen=self._c["stream_maxlen"])
         await self._r.expire(stream, self._c["results_ttl_secs"])
         if await self.is_live(task["session_id"]):
-            await self._r.zadd(self._c["awaiting_key"], {task["task_id"]: time.time()})
-            await self._r.hset(self._c["awaiting_key"] + ":data", task["task_id"], json.dumps(
-                {"session_id": task["session_id"], "channel": task["callback_channel"], "result": result}))
+            async with self._r.pipeline(transaction=True) as tx:  # data and index together
+                tx.hset(self._c["awaiting_key"] + ":data", task["task_id"], json.dumps(
+                    {"session_id": task["session_id"], "channel": task["callback_channel"], "result": result}))
+                tx.zadd(self._c["awaiting_key"], {task["task_id"]: time.time()})
+                await tx.execute()
             return "spoken"
         await self.callback(task["session_id"], result, task["callback_channel"])
         return "callback"

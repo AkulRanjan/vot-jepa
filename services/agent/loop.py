@@ -37,7 +37,7 @@ First call choose_skill with the skill that fits the task:
 If none fits, call finish with status "failed" and a spoken_summary saying you cannot do that kind of task.
 You cannot send, book, buy or change anything. Never claim you did."""
 
-BUDGET_NOTE = "\n\n[Step {step} of {max}: call finish now with what you have.]"
+BUDGET_NOTE = "\n\n[Step {step} of {max}: call finish now, alone, with what you have.]"
 
 
 @dataclass(frozen=True)

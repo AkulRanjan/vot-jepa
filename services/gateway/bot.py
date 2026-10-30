@@ -20,7 +20,7 @@ from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import EndWorkerFrame, TTSSpeakFrame
+from pipecat.frames.frames import EndWorkerFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -45,7 +45,7 @@ from services.gateway.latency import LatencyProbe
 from services.gateway.processors import AudioFormatGuard, DecisionGate, TurnAudioBuffer, TurnRouter, tool_handler
 from services.gateway.session import Session
 from services.gateway.stt import VllmRealtimeSTTService
-from services.gateway.system2 import System2Bridge
+from services.gateway.system2 import PlaybackProbe, System2Bridge
 from services.gateway.tts import HttpTTSService
 from services.talker.client import build_talker, tool_schemas
 
@@ -132,7 +132,8 @@ async def turn_detectors() -> TurnDetectors:
 def build_pipeline(session: Session, source: FrameProcessor, sink: FrameProcessor, *, decider: DecisionProvider,
                    http: aiohttp.ClientSession, detectors: TurnDetectors, stt: FrameProcessor | None = None,
                    recording_notice: bool = False, bus: DelegateBus | None = None,
-                   callback_channel: str = "push") -> Pipeline:
+                   callback_channel: str = "push", audio_feedback: bool = True) -> Pipeline:
+    """`audio_feedback`: the sink is a real output transport (bot-speaking frames); False for replays."""
     talker = build_talker(session.language, talker_stall(session))
     talker.register_function(None, tool_handler(session, tuple(CFG["tools"]), CFG["confirm_words"]))
     context = LLMContext(tools=ToolsSchema(standard_tools=tool_schemas(CFG["tools"])))
@@ -154,6 +155,9 @@ def build_pipeline(session: Session, source: FrameProcessor, sink: FrameProcesso
         on_fallback=lambda why: session.emit_soon("tts.fallback", reason=why),
     )
     tts.add_event_handler("on_usable_changed", end_call_when_mute(session))
+    bridge = System2Bridge(session, bus, CFG["system2"], CFG["system2_lines"], callback_channel,
+                           audio_feedback=audio_feedback)
+    session.announce = bridge.say_notice
     return Pipeline([
         source,
         AudioFormatGuard(RATE, "transport input"),
@@ -163,10 +167,11 @@ def build_pipeline(session: Session, source: FrameProcessor, sink: FrameProcesso
         TurnRouter(session, decider, tuple(CFG["tools"]), session.policy.timeout_ms, RATE),
         talker,
         DecisionGate(session, CFG["filler"]),
-        System2Bridge(session, bus, CFG["system2"], CFG["system2_lines"], callback_channel),
+        bridge,
         tts,
         AudioFormatGuard(RATE, "TTS output"),
         sink,
+        PlaybackProbe(bridge.played),  # after the output transport: what reaches it has been played
         assistant_agg,
     ])
 
@@ -216,12 +221,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         @transport.event_handler("on_client_connected")
         async def on_client_connected(transport, client):
             session.emit_soon("session.started")
-            # Several states require all-party notice before a call is recorded. Uninterruptible: Pipecat releases
-            # the user mute on an error before the bot speaks (e.g. ASR down at call start), so it must be heard
-            # in full anyway.
-            notice = TTSSpeakFrame(line(CFG["recording_notice"], session))
-            notice.interruptible = False
-            await worker.queue_frames([notice])
+            # Several states require all-party notice before a call is recorded. The bridge speaks it first,
+            # uninterruptibly (Pipecat releases the user mute on an error before the bot speaks), and recording
+            # starts only once it has been played in full (System2Bridge, PlaybackProbe).
+            assert session.announce is not None
+            session.announce(line(CFG["recording_notice"], session))
 
         @transport.event_handler("on_client_disconnected")
         async def on_client_disconnected(transport, client):

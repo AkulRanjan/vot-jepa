@@ -82,7 +82,7 @@ async def replay(wav: Path, var_dir: Path, *, language: str | None = None,
     step = int(RATE * FRAME_SECS) * 2
     async with aiohttp.ClientSession() as http:
         pipeline = build_pipeline(session, IdentityFilter(), IdentityFilter(), decider=decider, http=http,
-                                  detectors=detectors)
+                                  detectors=detectors, audio_feedback=False)
         worker = PipelineWorker(pipeline, params=pipeline_params(), observers=[probe, recorder],
                                 cancel_on_idle_timeout=False)
         started = asyncio.Event()
@@ -125,7 +125,7 @@ async def replay(wav: Path, var_dir: Path, *, language: str | None = None,
         "spoken": " ".join(recorder.spoken),
         "tool_calls": session.tool_calls,
         "latency_ms": probe.turns,
-        "events": session.events.all(),
+        "events": [e for e in session.events.all() if e["session_id"] == session.session_id],  # a shared store
     }
 
 
