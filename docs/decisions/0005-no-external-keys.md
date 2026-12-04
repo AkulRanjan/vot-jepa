@@ -45,10 +45,11 @@ notebook like Kaggle. Two parts needed one:
 - **Hermes and dots3-note need tool calling on in their vLLM servers** (`--enable-auto-tool-choice` with that
   model's `--tool-call-parser`; check the parser name in vLLM 0.31.0's docs), as the Talker's server has.
 
-## Owner actions
-- `deps.lock.md` is human-owned for licenses: delete the rows for the `anthropic` SDK and the Anthropic API.
-  `requirements.txt`, `infra/constraints/app.txt` and the regenerated `infra/constraints/licenses.md` no longer
-  list it. Every package `anthropic` depended on is still required by openai, pipecat-ai or fastapi.
+## Dependencies
+The `anthropic` SDK and the Anthropic API are gone from `deps.lock.md` (removed with the owner's approval),
+`requirements.txt`, `infra/constraints/app.txt` and the regenerated `infra/constraints/licenses.md`. Every package
+`anthropic` depended on is still required by openai, pipecat-ai or fastapi. The Voxtral-3B row now names its
+System 2 role.
 
 ## Not decided here
 Running on Kaggle or the 6 GB laptop is a separate plan. Known blockers:
