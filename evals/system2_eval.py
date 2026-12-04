@@ -1,9 +1,9 @@
 """System 2 eval (playbook metric "System 2 task success, by task type"). It runs evals/system2/tasks.jsonl through
 the real agent (real brain, Docker sandbox, Wikipedia) and reports success per task type and per language.
 
-    python -m evals.system2_eval [--brain anthropic | dots3-note | hermes-4-14b]
+    python -m evals.system2_eval [--brain voxtral-mini-3b | dots3-note | hermes-4-14b]
 
-Needs Docker, and ANTHROPIC_API_KEY (or the benchmark brain's vLLM server). A task is completed when the agent
+Needs Docker and the brain's vLLM server (default: the Talker's); no API key. A task is completed when the agent
 says it succeeded and the answer passes the task's check. Success-rate thresholds belong in evals/gates.yaml, which
 humans own: this script reports, and the Phase 2 gate here is that every task type completes.
 """
@@ -96,7 +96,7 @@ async def run(items: list[dict[str, Any]], brain_name: str | None = None, parall
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--brain", help="anthropic (default: the configured provider) or an openai_compat entry")
+    ap.add_argument("--brain", help="an openai_compat entry (default: the configured provider)")
     ap.add_argument("--out", type=Path, default=ROOT / "evals/reports")
     args = ap.parse_args()
     items = [json.loads(line) for line in TASKS.read_text("utf-8").splitlines() if line.strip()]

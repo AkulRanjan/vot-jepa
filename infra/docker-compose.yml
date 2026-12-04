@@ -80,12 +80,12 @@ services:
 
   agent:  # System 2: delegate tasks in, results out (docs/decisions/0004)
     <<: *app
-    environment: {VA_VAR_DIR: /app/var, ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"}
+    # The brain is the talker's vLLM server (services/agent/config.yaml): no API key.
     # The host's Docker socket starts the run_python sandboxes. Dev box only: whoever controls this container
     # controls the host's Docker. Staging and production run sandboxes on an isolated pool (ADR 0004).
     volumes: ["../var:/app/var", "/var/run/docker.sock:/var/run/docker.sock"]
     command: python -m services.agent.worker
-    depends_on: {valkey: {condition: service_healthy}}
+    depends_on: {valkey: {condition: service_healthy}, talker: {condition: service_started}}
 
   gateway:
     <<: *app

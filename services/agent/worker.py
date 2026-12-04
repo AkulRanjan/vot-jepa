@@ -1,6 +1,6 @@
 """System 2 worker: takes delegate tasks off the bus, runs them, publishes results. The call never waits on it.
 
-    python -m services.agent.worker            # needs Valkey, Docker (for run_python) and ANTHROPIC_API_KEY
+    python -m services.agent.worker            # needs Valkey, Docker (for run_python) and the brain's vLLM server
 """
 import asyncio
 import json

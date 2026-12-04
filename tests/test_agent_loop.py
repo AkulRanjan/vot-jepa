@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
 
-from services.agent.brains import AnthropicBrain, OpenAICompatBrain, Reply, ToolCall, ToolResult, Turn
+from services.agent.brains import OpenAICompatBrain, Reply, ToolCall, ToolResult, Turn, build_brain
 from services.agent.loop import Agent, load_skills
 from services.agent.sandbox import RunResult
 from services.agent.tools import Toolbox
@@ -159,17 +159,6 @@ TRANSCRIPT = [Turn("user", "Task: x"), Turn("assistant", "ok", [ToolCall("c1", "
               Turn("tool", results=[ToolResult("c1", "1", False)])]
 
 
-def test_anthropic_message_format():
-    assert AnthropicBrain.messages(TRANSCRIPT) == [
-        {"role": "user", "content": "Task: x"},
-        {"role": "assistant", "content": [{"type": "text", "text": "ok"},
-                                          {"type": "tool_use", "id": "c1", "name": "run_python",
-                                           "input": {"code": "1"}}]},
-        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "1",
-                                      "is_error": False}]},
-    ]
-
-
 def test_openai_compat_message_format():
     assert OpenAICompatBrain.messages("sys", TRANSCRIPT) == [
         {"role": "system", "content": "sys"},
@@ -180,20 +169,14 @@ def test_openai_compat_message_format():
     ]
 
 
+def test_the_default_brain_is_self_hosted_on_the_talker_server():
+    brain = build_brain(CFG["brain"])
+    entry = CFG["brain"]["openai_compat"][CFG["brain"]["provider"]]
+    assert isinstance(brain, OpenAICompatBrain) and brain.name == "openai_compat:voxtral-mini-3b"
+    assert entry["base_url"].startswith("http://localhost:")  # no hosted API, no key
+
+
 def test_brains_parse_provider_replies():
-    blocks = [SimpleNamespace(type="text", text="Sure."),
-              SimpleNamespace(type="tool_use", id="t1", name="choose_skill", input={"name": "compute"})]
-    anthropic = SimpleNamespace(messages=SimpleNamespace(create=None))
-
-    async def create_message(**kw):
-        anthropic.kw = kw
-        return SimpleNamespace(content=blocks, stop_reason="tool_use")
-    anthropic.messages.create = create_message
-    brain = AnthropicBrain(CFG["brain"]["anthropic"], client=anthropic)
-    r = asyncio.run(brain.step("sys", TRANSCRIPT, Toolbox(CFG, sandbox=FakeSandbox()).specs))
-    assert r == Reply("Sure.", [ToolCall("t1", "choose_skill", {"name": "compute"})], "tool_use")
-    assert anthropic.kw["model"] == CFG["brain"]["anthropic"]["model"] and anthropic.kw["system"] == "sys"
-
     message = SimpleNamespace(content=None, tool_calls=[
         SimpleNamespace(id="t2", function=SimpleNamespace(name="finish", arguments="not json"))])
     openai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=None)))
@@ -229,8 +212,8 @@ def test_a_bad_deadline_is_a_failed_result_not_an_exception():
 
 
 def test_an_empty_reply_is_never_an_empty_assistant_turn():
-    assert AnthropicBrain.messages([Turn("assistant")]) == [
-        {"role": "assistant", "content": [{"type": "text", "text": "(no reply)"}]}]
+    assert OpenAICompatBrain.messages("sys", [Turn("assistant")])[1:] == [
+        {"role": "assistant", "content": "(no reply)"}]
 
 
 def test_finish_must_come_alone_so_the_brain_sees_its_other_results():

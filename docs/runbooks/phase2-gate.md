@@ -3,16 +3,16 @@
 Gate (playbook): delegated tasks complete for the first three task types (compute, lookup, draft); the call never
 blocks on System 2; results are spoken back or delivered by callback.
 
-System 2 needs no GPU (the brain is a hosted API), so all of this runs on a laptop with Docker, as well as on the
-dev box.
+No API keys are involved (ADR 0005). System 2's brain is Voxtral on the Talker's vLLM server
+(`agent.brain` in `services/agent/config.yaml`), so this runs where the Talker runs, with Docker.
 
-## 1. Two settings only the owner can give
-- `ANTHROPIC_API_KEY` in `.env` (a dev key).
+## 1. One setting only the owner can give
 - In `services/agent/config.yaml`, `agent.web.user_agent`: replace `operator contact not set` with a URL or an email
   where Wikimedia can reach you. Their robot policy requires it, and without it lookups get 403.
 
 ## 2. Start the bus and the worker
-On the dev box, `make up` starts Valkey and the agent with everything else. On a laptop:
+On the dev box, `make up` starts Valkey, the Talker and the agent with everything else. Elsewhere, with the brain's
+vLLM server already reachable at its `base_url`:
 ```sh
 docker run -d --rm --name va-valkey -p 127.0.0.1:6390:6379 \
   valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a

@@ -33,13 +33,11 @@ agent:
     reclaim_idle_secs: 300
   workers: 4                            # tasks run at once per agent process
   brain:
-    provider: anthropic                 # anthropic (hosted, default), or an openai_compat entry below
-    anthropic:
-      model: claude-opus-5-5            # claude-sonnet-5-5 costs less; compare with evals/system2_eval.py
-      max_tokens: 2048
-      max_retries: 2                    # SDK retries with backoff on 429/5xx/connection errors
-      timeout_secs: 60
-    openai_compat:                      # one entry is picked with --brain for evals/system2_eval.py
+    provider: voxtral-mini-3b           # an openai_compat entry below; all self-hosted, no keys (docs/decisions/0005)
+    openai_compat:                      # pick another with --brain for evals/system2_eval.py
+      voxtral-mini-3b:                  # the Talker's vLLM server (tool calling on): no extra GPU
+        base_url: http://localhost:8001/v1
+        model: mistralai/Voxtral-Mini-3B-2507  # revision pinned in infra/docker-compose.yml
       dots3-note:
         base_url: http://localhost:8002/v1
         model: dots-studio/dots3-note-prev   # revision 1e1e7b0cd37a3a48a6c8d7fa55d5f9d14377006b; multi-GPU node

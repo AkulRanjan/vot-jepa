@@ -6,6 +6,8 @@ Oct 7, 2026 · @Akul Ranjan
 
 We are building a turn-based, dual-system voice agent for US users: a fast open System 1 that listens, decides and talks, and a slower always-on System 2 agent that does multi-step work in the background. Everything on the critical path is open source and self-hostable. Jev is out of v1 but has a ready socket to plug into later.
 
+> **Amended by [ADR 0005](decisions/0005-no-external-keys.md) (2026-12-05):** no external API keys. Jev is dropped, along with its plug-in section and Phase 6. System 2's brain is self-hosted (Voxtral on the Talker's server by default), with no hosted-API fallback. Where this playbook says otherwise, the ADR wins.
+
 | Decision | v1 choice | Why | Revisit when |
 | --- | --- | --- | --- |
 | Languages | English + Spanish at launch, French behind a flag, Hindi as a later stage | English and Spanish cover most US users; Hindi data is thin | Hindi golden set and 500+ hours of clean data exist |
