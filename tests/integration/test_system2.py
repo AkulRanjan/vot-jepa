@@ -1,6 +1,7 @@
 """System 2 against real services: Docker for the sandbox, Wikipedia's API, Valkey, and the real brain.
-Run with `make test-integration`. Nothing is mocked; a missing service, Docker daemon or API key fails these tests,
-it never skips them. The brain tests need the brain's vLLM server (default: the Talker's, services/agent/config.yaml).
+Run with `make test-integration`. Nothing is mocked; a missing service, Docker daemon or brain server fails these
+tests, it never skips them. The brain tests need the brain's vLLM server (default: the Talker's; see
+services/agent/config.yaml).
 Valkey: services/agent/config.yaml, or VA_BUS_URL (use it when another Redis already holds port 6379).
 """
 import asyncio

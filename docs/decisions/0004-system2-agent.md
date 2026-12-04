@@ -1,7 +1,9 @@
 # 0004: System 2 agent (Phase 2)
 
 Date: 2026-10-29 · Status: accepted (pending the Phase 2 gate run with a real brain) · Amended the same day after
-a second skeptic review (see "Second review")
+a second skeptic review (see "Second review") · **Decision 2 superseded by ADR 0005** (2026-12-05): no hosted
+brain, no API key. The default brain is Voxtral on the Talker's vLLM server, so the hosted-vendor privacy notes in
+decisions 7 and "Open" no longer apply.
 
 Phase 2 gate (playbook): delegated tasks complete for the first three task types; the call never blocks on
 System 2; results are spoken back or delivered by callback.

@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 
 from services.agent.brains import OpenAICompatBrain, Reply, ToolCall, ToolResult, Turn, build_brain
@@ -163,17 +164,19 @@ def test_openai_compat_message_format():
     assert OpenAICompatBrain.messages("sys", TRANSCRIPT) == [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "Task: x"},
-        {"role": "assistant", "content": "ok", "tool_calls": [
+        {"role": "assistant", "content": None, "tool_calls": [  # the "ok" beside the call is dropped
             {"id": "c1", "type": "function", "function": {"name": "run_python", "arguments": '{"code": "1"}'}}]},
         {"role": "tool", "tool_call_id": "c1", "content": "1"},
     ]
 
 
-def test_the_default_brain_is_self_hosted_on_the_talker_server():
+def test_the_default_brain_is_the_talker_server():
     brain = build_brain(CFG["brain"])
     entry = CFG["brain"]["openai_compat"][CFG["brain"]["provider"]]
+    talker = yaml.safe_load(open("services/talker/config.yaml", encoding="utf-8"))["talker"]
     assert isinstance(brain, OpenAICompatBrain) and brain.name == "openai_compat:voxtral-mini-3b"
-    assert entry["base_url"].startswith("http://localhost:")  # no hosted API, no key
+    # Self-hosted, no key; a Talker served under a new name or port must move the brain too.
+    assert (entry["base_url"], entry["model"]) == (talker["base_url"], talker["model"])
 
 
 def test_brains_parse_provider_replies():

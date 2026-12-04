@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +44,14 @@ def test_route(overrides, expected):
 
 def test_default_provider_is_open():
     assert CONFIG["provider"] == "open"
+
+
+def test_no_model_id_floats():
+    """Every model id in a service config is fixed: a "-latest" id changes behaviour with no deploy."""
+    root = Path(__file__).resolve().parents[1]
+    ids = [m for p in root.glob("services/*/config.yaml")
+           for m in re.findall(r"^\s*\w*model:\s*(\S+)", p.read_text("utf-8"), re.MULTILINE)]
+    assert len(ids) >= 5 and not [m for m in ids if m.lower().endswith("latest")]
 
 
 def test_thresholds_are_ordered():

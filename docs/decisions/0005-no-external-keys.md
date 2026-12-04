@@ -17,6 +17,9 @@ notebook like Kaggle. Two parts needed one:
    `--enable-auto-tool-choice --tool-call-parser mistral` for the Talker. So this needs no new model, dependency or
    GPU, and it runs wherever System 1 runs. This is the same reuse as decisions in ADR 0002. `AnthropicBrain` and
    the `anthropic` package are removed. This supersedes ADR 0004 decision 2 and the playbook's "hosted API fallback".
+   - **Scope.** Sharing the Talker's server is for single-box profiles: the dev box, a notebook, a laptop.
+   - **Staging and production keep the playbook's rule** that the real-time GPU pool is never starved. They serve
+     the brain on the System 2 pool: the same weights on their own vLLM server, a change to the entry's `base_url`.
 3. **Hermes stays optional.** `hermes-4-14b` (Apache-2.0 open weights, no key) and `dots3-note` remain
    `openai_compat` entries, to serve on hardware that can hold them and pick with `--brain`. No code change is needed
    to use them later. hermes-agent (MIT) was only read for patterns (ADR 0004); its credits stay.
@@ -24,16 +27,23 @@ notebook like Kaggle. Two parts needed one:
    optional, for rate-limited downloads of the public pinned models.
 
 ## Consequences
-- **Privacy improves.** ADR 0004 decision 7 sent task text unredacted to a hosted vendor. Task text now stays on
-  our own server.
-- **Talker latency risk.** The agent's loops (`agent.workers`, 4) share the Talker's GPU and vLLM batch, so
-  System 1's under-1 s budget can slip while background tasks run. The latency-profiler on the GPU box measures
-  it. If it slips, lower `agent.workers` or serve a brain on its own GPU (one config entry).
+- **Privacy improves.** ADR 0004 decision 7 sent the whole task text, unredacted, to a hosted vendor. The brain
+  now runs on our own server. Lookups still send the search queries the brain writes to Wikipedia.
+- **Talker latency risk (single-box profiles).** The agent's loops (`agent.workers`, 4; up to `max_tokens` each)
+  share the Talker's vLLM batch. Two budgets can slip while background tasks run:
+  - the decision service's `provider_timeout_ms` (220), on the same server. A timeout answers `clarify`;
+  - the Talker's `stall_secs`, which triggers the retry line.
+  The Phase 2 runbook measures both under System 2 load. If they slip, lower `agent.workers` or give the brain its
+  own vLLM server.
 - **Quality risk.** A 3B audio-chat model on multi-step tool use is unproven. `make eval-system2` measures success
   per task type. If it falls short, serve Hermes-4-14B where the hardware allows.
-- An empty assistant turn (no text, no calls) is now sent as "(no reply)" by `OpenAICompatBrain`, as
-  `AnthropicBrain` did. Whether vLLM's Mistral template rejects empty turns was not confirmed (mistral_common is
-  not installed on the laptop); the guard holds either way.
+- **Assistant turns now carry their tool calls or their text, never both or neither.** Text said beside calls is
+  dropped from the history, and an empty turn is sent as "(no reply)". Mistral's message validator may refuse
+  either shape. That is not confirmed: mistral_common is not installed on the laptop. The guard is safe either way.
+- **The brain samples at `temperature` 0.2** (`openai_compat` in the agent config), the Talker's setting for the
+  same model.
+- **Hermes and dots3-note need tool calling on in their vLLM servers** (`--enable-auto-tool-choice` with that
+  model's `--tool-call-parser`; check the parser name in vLLM 0.31.0's docs), as the Talker's server has.
 
 ## Owner actions
 - `deps.lock.md` is human-owned for licenses: delete the rows for the `anthropic` SDK and the Anthropic API.

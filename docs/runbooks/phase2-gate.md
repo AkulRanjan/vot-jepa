@@ -30,6 +30,12 @@ too: one success out of three tasks per type passes the minimum. The report also
 and seconds per type and language. Put the thresholds you want in the human-owned gates file (ADR 0004 has a
 proposal).
 
+**System 1 under System 2 load (when the brain shares the Talker's server, ADR 0005).** While `make eval-system2`
+runs, run `make test-integration` from a second shell. That is the WAV replay with per-stage latency; the
+`latency-profiler` subagent reports p50 and p95. Compare the decision and Talker p95 with the Phase 1 numbers. A
+decision p95 near `provider_timeout_ms` (220) or a Talker first token near `stall_secs` means lowering
+`agent.workers` or giving the brain its own vLLM server.
+
 ## 4. In a live call (dev box)
 Ask, in English and in Spanish:
 - a calculation ("what's the monthly payment on a 300,000 dollar mortgage at 6 percent for 30 years");
@@ -42,4 +48,6 @@ stay usable meanwhile. Hang up before an answer arrives: it lands in the `delega
 
 ## 5. Benchmark brains (optional)
 Serve `dots-studio/dots3-note-prev` (multi-GPU node) or `NousResearch/Hermes-4-14B` with vLLM at the URLs in
-`services/agent/config.yaml`, then `make eval-system2 BRAIN=hermes-4-14b`.
+`services/agent/config.yaml`, at the revisions pinned there. Turn tool calling on: `--enable-auto-tool-choice`
+with that model's `--tool-call-parser` (check the parser name in vLLM 0.31.0's docs). Then run
+`make eval-system2 BRAIN=hermes-4-14b`. Both are open weights; no key.

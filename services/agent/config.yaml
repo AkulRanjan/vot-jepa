@@ -45,6 +45,7 @@ agent:
         base_url: http://localhost:8003/v1
         model: NousResearch/Hermes-4-14B     # revision d6ce765c8b83f847357b98254be079afa0c6ca76
       max_tokens: 2048
+      temperature: 0.2                  # the Talker's Voxtral setting; vLLM's default may be 1.0
       timeout_secs: 60
   max_steps: 8                          # brain calls per task
   budget_warning_step: 6                # from this step on, tool results carry a "finish now" note

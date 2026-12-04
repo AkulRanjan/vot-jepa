@@ -60,7 +60,7 @@ class OpenAICompatBrain:
         from openai import AsyncOpenAI
 
         self.name = f"openai_compat:{name}"
-        self._model, self._max_tokens = cfg["model"], shared["max_tokens"]
+        self._model, self._max_tokens, self._temperature = cfg["model"], shared["max_tokens"], shared["temperature"]
         self._client: Any = client or AsyncOpenAI(base_url=cfg["base_url"],
                                                   api_key=os.environ.get("VLLM_API_KEY", "EMPTY"),
                                                   timeout=shared["timeout_secs"])
@@ -72,9 +72,10 @@ class OpenAICompatBrain:
             if t.role == "user":
                 out.append({"role": "user", "content": t.text})
             elif t.role == "assistant":
-                # An empty reply (no text, no calls) is sent as text: chat templates may reject an empty turn.
+                # Calls or text, never both or neither: Mistral's validator may refuse either (not confirmed: it
+                # is not installed here). Text said beside calls is dropped from the history.
                 m: dict[str, Any] = {"role": "assistant",
-                                     "content": t.text or (None if t.tool_calls else "(no reply)")}
+                                     "content": None if t.tool_calls else (t.text or "(no reply)")}
                 if t.tool_calls:
                     m["tool_calls"] = [{"id": c.id, "type": "function", "function": {
                         "name": c.name, "arguments": json.dumps(c.arguments or {})}} for c in t.tool_calls]
@@ -85,7 +86,8 @@ class OpenAICompatBrain:
 
     async def step(self, system: str, transcript: list[Turn], tools: list[ToolSpec]) -> Reply:
         r = await self._client.chat.completions.create(
-            model=self._model, max_tokens=self._max_tokens, messages=self.messages(system, transcript),
+            model=self._model, max_tokens=self._max_tokens, temperature=self._temperature,
+            messages=self.messages(system, transcript),
             tools=[{"type": "function", "function": {"name": t.name, "description": t.description,
                                                      "parameters": t.parameters}} for t in tools],
         )
