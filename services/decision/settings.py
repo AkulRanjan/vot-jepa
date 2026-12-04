@@ -21,7 +21,6 @@ class DecisionConfig:
     delegate_threshold: float
     confirm_required_tools: frozenset[str]
     open: dict[str, Any]
-    jev: dict[str, Any]
 
 
 def tool_contracts() -> dict[str, dict[str, Any]]:

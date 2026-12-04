@@ -45,10 +45,6 @@ def test_default_provider_is_open():
     assert CONFIG["provider"] == "open"
 
 
-def test_vendor_model_is_pinned():
-    assert not CONFIG["jev"]["model"].endswith("latest")
-
-
 def test_thresholds_are_ordered():
     assert 0 < CONFIG["confirm_threshold"] < CONFIG["act_threshold"] <= 1
     assert 0 < CONFIG["ignore_threshold"] <= 1 and 0 < CONFIG["delegate_threshold"] <= 1

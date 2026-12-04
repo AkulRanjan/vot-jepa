@@ -21,7 +21,7 @@ class Decision:
     action: Action
     action_confidence: float
     needs_system2: bool
-    provider: str                      # "open" | "jev" | ...
+    provider: str                      # "open" | "fallback" | ...
     latency_ms: float
     raw: dict = field(default_factory=dict)  # provider payload, logged, never acted on
 

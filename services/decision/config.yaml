@@ -1,7 +1,7 @@
 # services/decision/config.yaml  (starting values; tune on the golden set)
 decision:
-  provider: open            # open | jev | shadow
-  shadow_provider: null     # set to jev only in the Jev phase
+  provider: open            # the only provider built; no external keys (docs/decisions/0005)
+  shadow_provider: null     # a candidate run beside the primary, logged only (shadow mode is not built yet)
   timeout_ms: 250           # gateway -> decision service budget
   provider_timeout_ms: 220  # provider budget inside the service, leaves room for HTTP within timeout_ms
   act_threshold: 0.85
@@ -24,6 +24,3 @@ decision:
       assistant (TV, background noise, side talk). Answer delegate only for work a quick spoken
       reply cannot do well: an exact calculation, looking up a fact, or writing something longer
       than a sentence or two (an email, a message, a plan). Otherwise answer respond.
-  jev:
-    model: jev-1.13.0
-    enabled_tenants: []

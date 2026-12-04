@@ -40,7 +40,7 @@
         "action": {"enum": ["act", "confirm", "clarify", "delegate", "ignore"]},
         "action_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "needs_system2": {"type": "boolean"},
-        "provider": {"type": "string", "minLength": 1, "description": "open | jev | fallback | ..."},
+        "provider": {"type": "string", "minLength": 1, "description": "open | fallback | ..."},
         "latency_ms": {"type": "number", "minimum": 0},
         "raw": {"type": "object", "description": "Provider payload, logged, never acted on"}
       },
